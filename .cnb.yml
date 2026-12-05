@@ -1,0 +1,13 @@
+# This pipeline runs only after this project is mirrored/pushed to CNB.
+main:
+  push:
+    - services:
+        - docker
+      stages:
+        - name: build and publish multi-arch image
+          script: |
+            set -eu
+            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+            TAG="$(git rev-parse --short=12 HEAD)"
+            docker buildx build --platform linux/amd64,linux/arm64 \
+              -t "${IMAGE}:${TAG}" -t "${IMAGE}:latest" --push .

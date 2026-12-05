@@ -1,0 +1,66 @@
+# Replace user01 in all names and labels and replace the image before applying.
+# Create the referenced Secret separately using kubectl create secret generic.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cnb-mcp-user01
+  namespace: cnb-mcp
+  labels:
+    app: cnb-mcp-user01
+    component: cnb-mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cnb-mcp-user01
+  template:
+    metadata:
+      labels:
+        app: cnb-mcp-user01
+        component: cnb-mcp
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      # For a private image registry, create a pull secret and uncomment:
+      # imagePullSecrets:
+      #   - name: cnb-registry
+      containers:
+        - name: cnb-mcp
+          image: registry.example.com/cnb-mcp-tunnel:1.0.0
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: cnb-mcp-user01-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            exec:
+              command: [curl, -fsS, 'http://127.0.0.1:8080/readyz']
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [curl, -fsS, 'http://127.0.0.1:8080/healthz']
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3

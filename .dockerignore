@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+*.env
+*.env.*
+secrets
+**/*.secret.yaml
+**/*.secret.yml
+node_modules

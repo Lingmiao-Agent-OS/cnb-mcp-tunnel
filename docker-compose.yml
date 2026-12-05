@@ -1,0 +1,6 @@
+services:
+  cnb-mcp:
+    image: ${CNB_MCP_IMAGE:-cnb-mcp-tunnel:1.0.0}
+    restart: unless-stopped
+    env_file:
+      - .env
