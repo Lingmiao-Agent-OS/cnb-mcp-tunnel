@@ -1,0 +1,10 @@
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+secrets/
+*.secret.yaml
+*.secret.yml
+node_modules/
+.DS_Store
