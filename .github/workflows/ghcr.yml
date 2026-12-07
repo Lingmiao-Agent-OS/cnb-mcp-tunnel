@@ -1,0 +1,65 @@
+name: Build and publish GHCR image
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - scripts/**
+      - .dockerignore
+      - .github/workflows/ghcr.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: ghcr-main
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/ripotala2024/cnb-mcp-tunnel
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native image
+        run: |
+          docker build --pull --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t cnb-mcp-tunnel:ci .
+      - name: Verify versions and MCP initialization (256 MiB)
+        run: |
+          docker run --rm --entrypoint tunnel-client cnb-mcp-tunnel:ci --version
+          docker run --rm --entrypoint cnb cnb-mcp-tunnel:ci --help
+          python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 256
+      - name: Experimental 128 MiB standalone MCP test (not full tunnel)
+        continue-on-error: true
+        run: python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 128
+      - name: Publish native platform image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag cnb-mcp-tunnel:ci "${IMAGE}:sha-${GITHUB_SHA}-${ARCH}"
+          docker push "${IMAGE}:sha-${GITHUB_SHA}-${ARCH}"
+  manifest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Publish multi-platform manifest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create \
+            -t "${IMAGE}:sha-${GITHUB_SHA}" -t "${IMAGE}:latest" \
+            "${IMAGE}:sha-${GITHUB_SHA}-amd64" "${IMAGE}:sha-${GITHUB_SHA}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"

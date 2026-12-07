@@ -1,0 +1,92 @@
+# Copy into Kuboard's YAML editor, replace placeholders locally.
+# Do not commit the filled-in Secret to Git.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cnb-mcp-user01-secret
+  namespace: cnb-tunnel-chatgpt
+type: Opaque
+stringData:
+  CONTROL_PLANE_TUNNEL_ID: "REPLACE_WITH_TUNNEL_ID"
+  CONTROL_PLANE_API_KEY: "REPLACE_WITH_OPENAI_RUNTIME_SECRET_KEY"
+  CNB_TOKEN: "REPLACE_WITH_CNB_TOKEN"
+  # Optional for a node without direct OpenAI access:
+  # CONTROL_PLANE_HTTP_PROXY: "http://user:password@host:port"
+
+---
+# Kuboard: select namespace cnb-tunnel-chatgpt; replace user01 throughout.
+# Create the Secret from kuboard-secret-template.yaml first.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cnb-mcp-user01
+  namespace: cnb-tunnel-chatgpt
+  labels:
+    app: cnb-mcp-user01
+    component: cnb-mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cnb-mcp-user01
+  template:
+    metadata:
+      labels:
+        app: cnb-mcp-user01
+        component: cnb-mcp
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      # For a private GHCR package, create a docker-registry Secret in this
+      # namespace and uncomment:
+      # imagePullSecrets:
+      #   - name: ghcr-pull
+      containers:
+        - name: cnb-mcp
+          image: ghcr.io/ripotala2024/cnb-mcp-tunnel:latest
+          imagePullPolicy: Always
+          envFrom:
+            - secretRef:
+                name: cnb-mcp-user01-secret
+          env:
+            # Bound concurrency to reduce peak memory on small instances.
+            - name: MCP_MAX_CONCURRENT_REQUESTS
+              value: "1"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              # 128Mi is experimental until real tunnel + CNB workload is tested.
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            exec:
+              command: [curl, -fsS, --max-time, '3', 'http://127.0.0.1:8080/healthz']
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            exec:
+              command: [curl, -fsS, --max-time, '3', 'http://127.0.0.1:8080/readyz']
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [curl, -fsS, --max-time, '3', 'http://127.0.0.1:8080/healthz']
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3

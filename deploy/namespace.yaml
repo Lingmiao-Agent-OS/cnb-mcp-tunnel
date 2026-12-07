@@ -1,4 +1,4 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: cnb-mcp
+  name: cnb-tunnel-chatgpt

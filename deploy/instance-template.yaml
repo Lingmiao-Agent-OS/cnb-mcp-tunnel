@@ -1,10 +1,10 @@
-# Replace user01 in all names and labels and replace the image before applying.
-# Create the referenced Secret separately using kubectl create secret generic.
+# Kuboard: select namespace cnb-tunnel-chatgpt; replace user01 throughout.
+# Create the Secret from kuboard-secret-template.yaml first.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: cnb-mcp-user01
-  namespace: cnb-mcp
+  namespace: cnb-tunnel-chatgpt
   labels:
     app: cnb-mcp-user01
     component: cnb-mcp
@@ -30,37 +30,47 @@ spec:
         runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
-      # For a private image registry, create a pull secret and uncomment:
+      # For a private GHCR package, create a docker-registry Secret in this
+      # namespace and uncomment:
       # imagePullSecrets:
-      #   - name: cnb-registry
+      #   - name: ghcr-pull
       containers:
         - name: cnb-mcp
-          image: registry.example.com/cnb-mcp-tunnel:1.0.0
-          imagePullPolicy: IfNotPresent
+          image: ghcr.io/ripotala2024/cnb-mcp-tunnel:latest
+          imagePullPolicy: Always
           envFrom:
             - secretRef:
                 name: cnb-mcp-user01-secret
+          env:
+            # Bound concurrency to reduce peak memory on small instances.
+            - name: MCP_MAX_CONCURRENT_REQUESTS
+              value: "1"
           resources:
             requests:
               cpu: 50m
-              memory: 128Mi
+              memory: 64Mi
             limits:
               cpu: 500m
-              memory: 512Mi
+              # 128Mi is experimental until real tunnel + CNB workload is tested.
+              memory: 256Mi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
+          startupProbe:
+            exec:
+              command: [curl, -fsS, --max-time, '3', 'http://127.0.0.1:8080/healthz']
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             exec:
-              command: [curl, -fsS, 'http://127.0.0.1:8080/readyz']
-            initialDelaySeconds: 10
+              command: [curl, -fsS, --max-time, '3', 'http://127.0.0.1:8080/readyz']
             periodSeconds: 15
             timeoutSeconds: 5
           livenessProbe:
             exec:
-              command: [curl, -fsS, 'http://127.0.0.1:8080/healthz']
-            initialDelaySeconds: 30
+              command: [curl, -fsS, --max-time, '3', 'http://127.0.0.1:8080/healthz']
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 3

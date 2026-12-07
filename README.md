@@ -39,31 +39,31 @@ kubectl apply -f deploy/namespace.yaml
 cp .env.example user01.env
 chmod 600 user01.env
 # 编辑 user01.env，只保留实际需要的变量。
-kubectl -n cnb-mcp create secret generic cnb-mcp-user01-secret \
+kubectl -n cnb-tunnel-chatgpt create secret generic cnb-mcp-user01-secret \
   --from-env-file=user01.env
 # 先将模板中的 registry.example.com/cnb-mcp-tunnel:1.0.0 改为实际镜像地址。
 kubectl apply -f deploy/instance-template.yaml
-kubectl -n cnb-mcp rollout status deployment/cnb-mcp-user01
-kubectl -n cnb-mcp logs -f deployment/cnb-mcp-user01
+kubectl -n cnb-tunnel-chatgpt rollout status deployment/cnb-mcp-user01
+kubectl -n cnb-tunnel-chatgpt logs -f deployment/cnb-mcp-user01
 ```
 
-私有制品库需配置 `imagePullSecrets`。如果只有部分节点有正确的出站网络，可在 Deployment 的 Pod spec 中配置对应 `nodeSelector` 或 affinity；默认不限定节点。新增用户时复制模板，把所有 `user01` 改为唯一用户标识，并创建对应 Secret。保留 `replicas: 1` 和 `Recreate`，不要配置 HPA。同一命名空间的 Kubernetes RBAC/Secret 访问权限需要独立管理；命名空间并非用户间的强安全边界。512Mi 内存限制是初始预算，需根据实测调整。
+私有制品库需配置 `imagePullSecrets`。如果只有部分节点有正确的出站网络，可在 Deployment 的 Pod spec 中配置对应 `nodeSelector` 或 affinity；默认不限定节点。新增用户时复制模板，把所有 `user01` 改为唯一用户标识，并创建对应 Secret。保留 `replicas: 1` 和 `Recreate`，不要配置 HPA。同一命名空间的 Kubernetes RBAC/Secret 访问权限需要独立管理；命名空间并非用户间的强安全边界。64Mi request / 256Mi limit 是保守初始预算，128Mi 需真实隧道负载验证；默认每实例 MCP 并发为 1。
 
 健康探针只监听 Pod 的 loopback，由 exec 探测，不需要公开端口。就绪后，在 ChatGPT 自定义 MCP 配置中选择 Tunnel，填入对应 ID；服务端提供 CNB 凭据。实际读写能力取决于 ChatGPT 账号和工作空间策略。
 
 更新凭据：
 
 ```sh
-kubectl -n cnb-mcp create secret generic cnb-mcp-user01-secret \
+kubectl -n cnb-tunnel-chatgpt create secret generic cnb-mcp-user01-secret \
   --from-env-file=user01.env --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n cnb-mcp rollout restart deployment/cnb-mcp-user01
+kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 ```
 
-停用用户：`kubectl -n cnb-mcp scale deployment/cnb-mcp-user01 --replicas=0`。
+停用用户：`kubectl -n cnb-tunnel-chatgpt scale deployment/cnb-mcp-user01 --replicas=0`。
 
 ## CNB CI/CD
 
-将本项目同步至 CNB 后，`.cnb.yml` 在 CNB main push 事件构建并发布 AMD64/ARM64 镜像，使用当前仓库制品库，生成提交 SHA 标签和 latest。首次运行需验证构建机能拉取 GHCR/NPM 依赖，并确认 CNB 制品库的自动登录权限。生产 Deployment 建议使用已验证的提交 SHA 标签或 digest，而不是 latest。GitHub 不配置 Actions，因此提交代码本身不启动 GitHub 托管构建。GitHub 与 CNB 的同步需要另外建立。
+将本项目同步至 CNB 后，`.cnb.yml` 在 CNB main push 事件构建并发布 AMD64/ARM64 镜像，使用当前仓库制品库，生成提交 SHA 标签和 latest。首次运行需验证构建机能拉取 GHCR/NPM 依赖，并确认 CNB 制品库的自动登录权限。生产 Deployment 建议使用已验证的提交 SHA 标签或 digest，而不是 latest。CNB 方式仍然保留。GitHub 同时提供 GHCR 构建工作流（公开仓库标准 runner，不使用私有仓库构建分钟数），GitHub 与 CNB 的同步仍需要另外建立。
 
 ## 安全与验收
 
@@ -78,3 +78,15 @@ kubectl -n cnb-mcp rollout restart deployment/cnb-mcp-user01
 - https://docs.cnb.cool/zh/develops/mcp.html
 - https://docs.cnb.cool/zh/build/grammar.html
 - https://docs.cnb.build/zh/artifact/docker.html
+
+## GHCR 镜像和 Kuboard
+
+GitHub Actions 的 `Build and publish GHCR image` 在 main 的镜像相关文件变动或手动触发时，分别使用原生 AMD64 / ARM64 runner 构建，执行离线 MCP initialize / tools/list（256Mi 必须通过；128Mi 非阻塞测试），之后发布 multi-arch manifest。该离线测试不包含真实 OpenAI 隧道、真实 CNB API 或大日志负载，不可据此保证 128Mi 长期运行。
+
+- 目标镜像：`ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`
+- 精确构建标签：`sha-<完整 Git commit SHA>`
+- 构建结果：https://github.com/ripotala2024/cnb-mcp-tunnel/actions
+- 默认 GHCR 新包为 private；若保持私有，在 Kuboard 创建 `ghcr-pull` 镜像仓库凭据（GitHub 用户名 + classic PAT read:packages），在 Deployment 启用 imagePullSecrets。不要把 PAT 写入 Git。只有明确需要时才在 GitHub Package settings 手动设为 Public。
+- Kuboard：创建 `cnb-tunnel-chatgpt` 命名空间，导入 `deploy/kuboard-secret-template.yaml`（仅在 Kuboard 内替换三个占位参数），再导入 `deploy/instance-template.yaml`。两者的 user01 名称必须匹配；如希望单次导入，用 `deploy/kuboard-instance.yaml`，已存在同名 Secret/Deployment 时先确认更新范围。
+- 默认 256Mi，128Mi 实验时只调整 Deployment 的 memory limit；用 `kubectl top pod -n cnb-tunnel-chatgpt` 和 `kubectl describe pod -n cnb-tunnel-chatgpt <pod>` 观察实际负载及 OOMKilled。建议覆盖工具发现、实际仓库查询、日志读取等操作后再降低内存。也可在真实环境中读取 cgroup v2 memory.peak。没有测试通过前，不以 128Mi 作为生产承诺。
+- 首次使用前应确认 Actions 成功且 GHCR 已存在目标标签；正式部署推荐固定 SHA 标签或 digest。
