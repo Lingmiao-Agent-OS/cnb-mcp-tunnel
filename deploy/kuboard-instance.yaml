@@ -54,7 +54,7 @@ spec:
       volumes:
         - name: git-workspaces
           emptyDir:
-            sizeLimit: 128Mi
+            sizeLimit: 2Gi
       containers:
         - name: cnb-mcp
           image: ghcr.io/ripotala2024/cnb-mcp-tunnel:latest
@@ -66,6 +66,10 @@ spec:
             # Bound concurrency to reduce peak memory on small instances.
             - name: MCP_MAX_CONCURRENT_REQUESTS
               value: "1"
+            - name: CNB_GIT_WORKSPACE_QUOTA_MIB
+              value: "2048"
+            - name: CNB_GIT_IDLE_TTL_SECONDS
+              value: "86400"
           volumeMounts:
             - name: git-workspaces
               mountPath: /git-workspaces
@@ -73,9 +77,10 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
+              ephemeral-storage: 256Mi
             limits:
               cpu: 500m
-              ephemeral-storage: 256Mi
+              ephemeral-storage: 3Gi
               # 128Mi is experimental until real tunnel + CNB workload is tested.
               memory: 256Mi
           securityContext:

@@ -29,6 +29,8 @@ docker compose logs -f
 | CONTROL_PLANE_API_KEY | 必填 | OpenAI Runtime Secret Key |
 | CNB_TOKEN | 必填 | 当前实例的 CNB 访问凭据 |
 | CONTROL_PLANE_HTTP_PROXY | 可选 | OpenAI 控制平面 HTTP CONNECT 代理；海外节点正常可不填 |
+| CNB_GIT_WORKSPACE_QUOTA_MIB | 可选 | 每个原生 Git 服务进程的磁盘软预算，默认 2048 MiB |
+| CNB_GIT_IDLE_TTL_SECONDS | 可选 | 自动清理的闲置阈值，默认 86400 秒（24 小时），0 禁用自动清理 |
 
 修改 `.env` 后，执行 `docker compose up -d --force-recreate`。不同实例使用不同的 env 文件与容器名；不要同时运行同 ID 的诊断/正式实例。
 
@@ -67,7 +69,7 @@ kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 
 | 工具（统一前缀 `cnb_git_`） | 参数与行为 |
 |---|---|
-| `clone` | `repo` 为 CNB 仓库路径，例如 `group/project`。返回随机 `id` 和默认分支名，检出深度为 1，初始为 detached HEAD。 |
+| `clone` | `repo` 为 CNB 仓库路径，例如 `group/project`。返回随机 `id`、默认分支名及本次自动回收的 `reclaimed` ID 列表，检出深度为 1，初始为 detached HEAD。 |
 | `fetch` | `id`、`branch`。更新指定的远端跟踪分支，返回 SHA。 |
 | `checkout` | `id`、`branch`。首次创建本地工作分支时，传入 `from` 指定已抓取的远端分支名。切换已有工作分支时省略 `from`，工作树必须干净。 |
 | `status` / `diff` | `id`，diff 可选 `path`。status 包含未跟踪文件，diff 展示相对 HEAD 的已跟踪变更。 |
@@ -75,15 +77,25 @@ kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 | `apply_patch` | `id`、`patch`。支持普通统一文本补丁，每次最多 32 个文件。 |
 | `commit` | `id`、`message`、`paths`。显式选择最多 32 条文件路径，返回提交 SHA。提交者为 CNB MCP 服务身份，推送身份由 CNB_TOKEN 决定。 |
 | `push` | `id`。将当前工作分支推送至同名远端分支，只允许快进。 |
-| `cleanup` | `id`。删除工作区，包括局部变更和未推送提交。 |
+| `list_workspaces` | 无必填参数；分页 `offset` / `limit`，列出 ID、仓库、分支、HEAD、脏状态、本地分支、闲置时长、磁盘用量。默认不访问远端；`verifyRemote: true` 每页最多 3 个，实时核对远端。 |
+| `gc` | 默认 `dryRun: true`，按闲置时长从高到低预览；`minIdleSeconds: 0` 可立即扫描；`dryRun: false` 才删除经过验证的工作区；每次最多 3 个，返回 `nextOffset` 可继续。 |
+| `cleanup` | `id`。默认只清理干净且实时远端核对确认已保存的工作区，不限闲置时长。只有明确使用 `force: true` 才允许丢弃本地修改/未推送提交。 |
 
 例如为 WCP Issue #3 开发时，先 clone 对应 CNB 仓库，再以返回的默认分支为 `from` 创建 `mcp/issue-3`。进行修改，检查 status 和 diff，显式提交所需文件后 push。创建 PR 仍可通过官方 CNB 工具完成。如果远端分支已推进，从最新远端分支创建工作分支并重新应用修改。原生工具提供浅历史，并且没有 merge、rebase 或强推入口。
 
 原生 Git 固定使用 `https://cnb.cool` 并校验 TLS，拒绝跳转、用户提供的 URL、任意 Git 参数及其他传输协议。Git 先写入受控的远端，再通过官方 `cnb git-credential` 获取 `CNB_TOKEN`。本地操作使用隔离的 Git 配置，禁用 hooks、外部 diff 与子模块递归。写入、提交和推送限定在 `mcp/` 工作分支，常见保护分支名称不得作为该前缀的第一级名称。push 会检查初始和当前远端默认分支。CNB 端仍须启用默认与敏感分支的服务端保护，以覆盖默认分支并发变动，以及外部或官方 CNB 工具的操作。
 
-每个 stdio 进程最多保留 4 个临时工作区，同时运行 1 个原生 Git 操作。Git 子命令的本地、网络超时分别为 15 秒、60 秒。文本输入、文件读取与每个 Git 输出流的上限为 128 KiB。工作区路径禁止访问 Git 元数据、符号链接和非普通文件。原生错误返回退出码及可识别的原因，省略 Git 的原始诊断文本。官方工具沿用自身的权限和响应行为。实例及其工作区面向同一受信任账号，工作区 ID 不是账号隔离机制。
+每个 stdio 进程不再设固定工作区数量上限，同时仍只运行 1 个原生 Git 操作。Git 子命令的本地、网络超时分别为 15 秒、60 秒。文本输入、文件读取与每个 Git 输出流的上限为 128 KiB。工作区路径禁止访问 Git 元数据、符号链接和非普通文件。原生错误返回退出码及可识别的原因，省略 Git 的原始诊断文本。官方工具沿用自身的权限和响应行为。实例及其工作区面向同一受信任账号，工作区 ID 不是账号隔离机制。
 
-Compose 在 `/git-workspaces` 使用 128 MiB tmpfs，计入容器内存。Kubernetes 模板使用 128 MiB `emptyDir`，由 kubelet 检测超限和驱逐。直接使用 `docker run` 时可挂载同规格的限额目录，例如 `--tmpfs /git-workspaces:rw,noexec,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0700`。显式 cleanup 或正常退出会释放工作区。异常终止后工作区 ID 会失效，替换容器的临时卷可清理残留。256 MiB 内存基线需要按实际仓库负载验证。
+### 工作区生命周期及资源预算
+
+- 工作区 ID 可以用 `cnb_git_list_workspaces` 重新发现，按 repo、branch、HEAD 选择复用，不需要每次 clone。实例内使用同一个受信任 CNB 账号；不要把它当作不同用户的安全边界。
+- 创建新工作区时，自动检查至多一个超过闲置阈值的旧工作区，轮换扫描；也可以显式运行 `gc`。这是按需回收，不是定时任务；无请求时不会主动扫描。所有 ID 相关操作会更新最后使用时间，列表/GC 不更新。默认 24 小时，0 禁用自动回收。
+- 安全清理必须确认工作树干净（包括未跟踪、被忽略的文件），且本地所有分支及当前 HEAD 的提交与实时远端分支 tip 一致。远端不可访问、分支删除、tip 变化、浅历史无法证明等均保留，不自动丢弃。保守策略可能留下实际上已安全保存的工作区；请先人工核对再决定是否 force 清理。
+- 例如先调用 `cnb_git_list_workspaces({})`，再调用 `cnb_git_gc({minIdleSeconds:0,dryRun:true})` 查看候选，确认无活跃会话后按 ID 使用 `cleanup`，或明确设置 `dryRun:false` 逐页安全清理。旧客户端需刷新 MCP 工具列表。
+- 默认磁盘预算 2048 MiB，统计当前服务根目录的实际分配块（含 Git 元数据），clone 前后、fetch/write/patch 前检查。超预算的新 clone 回滚自己的临时目录；已有工作区不回滚，commit/push/cleanup 仍可用于救出代码。fetch/patch/commit 过程中可能暂时超过预算，这是软门禁，不是文件系统硬配额。硬限额/宿主磁盘监控需另外配置。
+- Compose 改为磁盘型匿名卷，不再使用 tmpfs。Kubernetes 模板使用磁盘型 2Gi emptyDir，Pod ephemeral-storage limit 3Gi；kubelet 超限可能驱逐，非同步写入硬配额。直接使用 Docker 可挂载独立磁盘目录，需保障 UID 1000 可写、宿主空间和文件系统配额。匿名卷不会随容器普通删除自动移除；确认不含需保留数据后用 Docker 卷管理命令清理。预算只统计当前进程根目录，不统计其他进程或异常退出留下的目录。
+- 工作区仍为进程内临时状态，正常退出会删除该进程的工作区；重启/驱逐使旧 ID 失效，可能丢失未提交和未推送代码。升级前务必在旧实例内保存并推送所有工作，确认没有活跃开发会话，不能以重启替代安全回收。此版本不承诺跨进程持久化。256 MiB 内存基线需真实负载验证。
 
 ### 离线验证
 
@@ -91,6 +103,7 @@ Compose 在 `/git-workspaces` 使用 128 MiB tmpfs，计入容器内存。Kubern
 docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
 docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
 # 已安装 Git、Node 和官方 CNB CLI 时也可以直接运行
+node scripts/test-workspace-lifecycle.mjs
 node scripts/test-native-git.mjs
 ```
 

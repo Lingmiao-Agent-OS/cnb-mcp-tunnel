@@ -126,9 +126,13 @@ async function test() {
     await call('clone', { repo: 'offline/project' }, /Another Git operation/);
     const { id: third } = await active;
     const { id: fourth } = await call('clone', { repo: 'offline/project' });
-    await call('clone', { repo: 'offline/project' }, /Workspace limit reached/);
+    const { id: fifth } = await call('clone', { repo: 'offline/project' });
+    const listed = await call('list_workspaces', {});
+    assert.equal(listed.total, 5);
+    assert(listed.workspaces.some(item => item.id === fifth && item.repo === 'offline/project'));
     await call('cleanup', { id: third });
     await call('cleanup', { id: fourth });
+    await call('cleanup', { id: fifth });
     assert.equal((await call('read', { id, path: 'hello.txt' })).content, 'hello\n');
     await call('write', { id, path: 'hello.txt', content: 'a' }, /working branch/);
     await call('checkout', { id, branch: 'main', from: 'main' }, /working branch/);
@@ -174,7 +178,8 @@ async function test() {
 
     git('--git-dir=' + remote, 'symbolic-ref', 'HEAD', 'refs/heads/mcp/issue-3');
     await call('push', { id }, /default branch is prohibited/);
-    await call('cleanup', { id });
+    await call('cleanup', { id }, /local changes|preservation/);
+    await call('cleanup', { id, force: true });
     await call('status', { id }, /Unknown workspace/);
     child.stdin.end();
     assert.equal((await once(child, 'close'))[0], 0);
