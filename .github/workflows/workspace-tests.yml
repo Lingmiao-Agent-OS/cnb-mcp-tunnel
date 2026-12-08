@@ -5,8 +5,7 @@ on:
       - scripts/**
       - Dockerfile
       - .github/workflows/workspace-tests.yml
-  push:
-    branches: ['feat/workspace-lifecycle']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -20,3 +19,16 @@ jobs:
           node-version: '24'
       - run: node --check scripts/native-git.mjs
       - run: node scripts/test-workspace-lifecycle.mjs
+  offline-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify offline test image
+        run: |
+          docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
+          docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
+      - name: Verify production target and MCP discovery
+        run: |
+          docker build --target production -t cnb-mcp-tunnel:ci .
+          python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 256

@@ -69,7 +69,7 @@ kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 
 | 工具（统一前缀 `cnb_git_`） | 参数与行为 |
 |---|---|
-| `clone` | `repo` 为 CNB 仓库路径，例如 `group/project`。返回随机 `id` 和默认分支名，检出深度为 1，初始为 detached HEAD。 |
+| `clone` | `repo` 为 CNB 仓库路径，例如 `group/project`。返回随机 `id`、默认分支名及本次自动回收的 `reclaimed` ID 列表，检出深度为 1，初始为 detached HEAD。 |
 | `fetch` | `id`、`branch`。更新指定的远端跟踪分支，返回 SHA。 |
 | `checkout` | `id`、`branch`。首次创建本地工作分支时，传入 `from` 指定已抓取的远端分支名。切换已有工作分支时省略 `from`，工作树必须干净。 |
 | `status` / `diff` | `id`，diff 可选 `path`。status 包含未跟踪文件，diff 展示相对 HEAD 的已跟踪变更。 |

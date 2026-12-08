@@ -50,7 +50,7 @@ const fields = {
 };
 
 const operations = {
-  clone: ['Initialize an isolated shallow checkout of the CNB default branch.', ['repo']],
+  clone: ['Initialize an isolated shallow checkout of the CNB default branch, opportunistically reclaiming a verified idle workspace. Returns the new ID and any reclaimed IDs.', ['repo']],
   fetch: ['Fetch one CNB branch without changing the working tree.', ['id', 'branch']],
   checkout: ['Switch a clean workspace to an mcp/ branch. Use from to create it from a fetched branch.', ['id', 'branch'], ['from']],
   status: ['Show branch and working tree status.', ['id']],
@@ -346,10 +346,11 @@ export async function createGitService({
 
   let autoOffset = 0;
   async function reclaimIdle() {
-    if (!idleTtl) return;
+    if (!idleTtl) return [];
     const result = await collect({ minIdleSeconds: idleTtl, dryRun: false, limit: 1, offset: autoOffset }, { automatic: true });
     // Rotate through protected idle workspaces instead of getting stuck at the first.
     autoOffset = result.nextOffset ?? 0;
+    return result.checked.filter(info => info.removed).map(info => info.id);
   }
 
   async function execute(op, args) {
@@ -389,7 +390,7 @@ export async function createGitService({
     switch (op) {
       case 'clone': {
         const url = repositoryUrl(args.repo);
-        await reclaimIdle();
+        const reclaimed = await reclaimIdle();
         await checkCapacity();
         const id = randomUUID();
         const dir = join(root, id);
@@ -406,7 +407,7 @@ export async function createGitService({
           // may be rolled back. Never evict existing work to accommodate a clone.
           await checkCapacity();
           workspaces.set(id, { dir, repo: args.repo, initialDefault: branch, lastUsedAt: now() });
-          return { id, defaultBranch: branch, detached: true };
+          return { id, defaultBranch: branch, detached: true, reclaimed };
         } catch (error) {
           await fs.rm(dir, { recursive: true, force: true });
           throw error;

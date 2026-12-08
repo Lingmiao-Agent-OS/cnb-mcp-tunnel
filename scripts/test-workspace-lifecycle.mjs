@@ -90,26 +90,44 @@ try {
   await call('cleanup', { id: ignored }, /local changes|preservation/);
   // The detached, unchanged checkout is still eligible; other active IDs have
   // been touched by the cleanup attempts, so clone only reclaims this idle one.
-  const newest = await clone();
+  const nextClone = await call('clone', { repo: 'offline/project' });
+  const newest = nextClone.id;
+  assert.deepEqual(nextClone.reclaimed, [detached]);
   await call('status', { id: detached }, /Unknown workspace/);
   assert.equal((await call('list_workspaces')).total, 5);
   // A remote failure must not authorize even a pristine checkout.
   await fs.rename(remote, remote + '.offline');
   await call('cleanup', { id: newest }, /local changes|preservation/);
   await fs.rename(remote + '.offline', remote);
+  // A branch verified by list can be deleted or advanced after that snapshot.
+  await branch(newest, 'mcp/stale');
+  await call('push', { id: newest });
+  const confirmed = await call('list_workspaces', { offset: 4, limit: 1, verifyRemote: true });
+  assert.equal(confirmed.workspaces[0].id, newest);
+  assert.equal(confirmed.workspaces[0].safeToRemove, true);
+  git('--git-dir=' + remote, 'update-ref', '-d', 'refs/heads/mcp/stale');
+  await call('cleanup', { id: newest }, /preservation/);
+  await call('push', { id: newest });
   await call('cleanup', { id: newest });
   await call('cleanup', { id: ahead, force: true });
   await call('status', { id: ahead }, /Unknown workspace/);
   await service.close();
 
+  // With automatic GC disabled, even an idle saved workspace is retained.
+  service = await createGitService({ extraSettings: settings, now: () => clock, quotaMiB: 1, idleTtlSeconds: 0 });
+  const kept = await clone();
+  clock += 86_401_000;
+  const additional = await call('clone', { repo: 'offline/project' });
+  assert.deepEqual(additional.reclaimed, []);
+  await call('cleanup', { id: additional.id });
   // A soft-budget rejection rolls back only the new clone directory.
   await fs.writeFile(join(source, 'large.bin'), Buffer.alloc(2 * 1024 * 1024, 97));
   git('-C', source, 'add', '.');
   git('-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'large');
   git('-C', source, 'push', remote, 'main');
-  service = await createGitService({ extraSettings: settings, quotaMiB: 1, idleTtlSeconds: 0 });
   await call('clone', { repo: 'offline/project' }, /disk budget reached/);
-  assert.equal((await call('list_workspaces')).total, 0);
+  assert.equal((await call('list_workspaces')).total, 1);
+  assert.equal((await call('read', { id: kept, path: 'hello.txt' })).content, 'hello\n');
   await service.close();
   service = undefined;
   assert.deepEqual(await fs.readdir(workdir), []);
