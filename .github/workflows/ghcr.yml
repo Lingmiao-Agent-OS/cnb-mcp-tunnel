@@ -41,6 +41,10 @@ jobs:
       - name: Experimental 128 MiB standalone MCP test (not full tunnel)
         continue-on-error: true
         run: python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 128
+      - name: Verify native Git MCP offline
+        run: |
+          docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
+          docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
       - name: Publish native platform image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

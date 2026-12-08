@@ -61,9 +61,44 @@ kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 
 停用用户：`kubectl -n cnb-tunnel-chatgpt scale deployment/cnb-mcp-user01 --replicas=0`。
 
+## 原生 Git MCP
+
+启动脚本运行一个 stdio 代理。初始化、官方工具调用及消息仍由 `cnb mcp` 处理。代理在工具列表中补充 `cnb_git_*`。官方 CLI 的 `git` 模块包装 CNB OpenAPI，仓库工作树与 Git HTTPS 传输由镜像中的 Git 处理。镜像保留 CLI 1.25.3，离线可验证该版本及 1.25.15 的凭据助手行为。
+
+| 工具（统一前缀 `cnb_git_`） | 参数与行为 |
+|---|---|
+| `clone` | `repo` 为 CNB 仓库路径，例如 `group/project`。返回随机 `id` 和默认分支名，检出深度为 1，初始为 detached HEAD。 |
+| `fetch` | `id`、`branch`。更新指定的远端跟踪分支，返回 SHA。 |
+| `checkout` | `id`、`branch`。首次创建本地工作分支时，传入 `from` 指定已抓取的远端分支名。切换已有工作分支时省略 `from`，工作树必须干净。 |
+| `status` / `diff` | `id`，diff 可选 `path`。status 包含未跟踪文件，diff 展示相对 HEAD 的已跟踪变更。 |
+| `read` / `write` | `id`、仓库内相对 `path`。write 还需完整 UTF-8 `content`。 |
+| `apply_patch` | `id`、`patch`。支持普通统一文本补丁，每次最多 32 个文件。 |
+| `commit` | `id`、`message`、`paths`。显式选择最多 32 条文件路径，返回提交 SHA。提交者为 CNB MCP 服务身份，推送身份由 CNB_TOKEN 决定。 |
+| `push` | `id`。将当前工作分支推送至同名远端分支，只允许快进。 |
+| `cleanup` | `id`。删除工作区，包括局部变更和未推送提交。 |
+
+例如为 WCP Issue #3 开发时，先 clone 对应 CNB 仓库，再以返回的默认分支为 `from` 创建 `mcp/issue-3`。进行修改，检查 status 和 diff，显式提交所需文件后 push。创建 PR 仍可通过官方 CNB 工具完成。如果远端分支已推进，从最新远端分支创建工作分支并重新应用修改。原生工具提供浅历史，并且没有 merge、rebase 或强推入口。
+
+原生 Git 固定使用 `https://cnb.cool` 并校验 TLS，拒绝跳转、用户提供的 URL、任意 Git 参数及其他传输协议。Git 先写入受控的远端，再通过官方 `cnb git-credential` 获取 `CNB_TOKEN`。本地操作使用隔离的 Git 配置，禁用 hooks、外部 diff 与子模块递归。写入、提交和推送限定在 `mcp/` 工作分支，常见保护分支名称不得作为该前缀的第一级名称。push 会检查初始和当前远端默认分支。CNB 端仍须启用默认与敏感分支的服务端保护，以覆盖默认分支并发变动，以及外部或官方 CNB 工具的操作。
+
+每个 stdio 进程最多保留 4 个临时工作区，同时运行 1 个原生 Git 操作。Git 子命令的本地、网络超时分别为 15 秒、60 秒。文本输入、文件读取与每个 Git 输出流的上限为 128 KiB。工作区路径禁止访问 Git 元数据、符号链接和非普通文件。原生错误返回退出码及可识别的原因，省略 Git 的原始诊断文本。官方工具沿用自身的权限和响应行为。实例及其工作区面向同一受信任账号，工作区 ID 不是账号隔离机制。
+
+Compose 在 `/git-workspaces` 使用 128 MiB tmpfs，计入容器内存。Kubernetes 模板使用 128 MiB `emptyDir`，由 kubelet 检测超限和驱逐。直接使用 `docker run` 时可挂载同规格的限额目录，例如 `--tmpfs /git-workspaces:rw,noexec,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0700`。显式 cleanup 或正常退出会释放工作区。异常终止后工作区 ID 会失效，替换容器的临时卷可清理残留。256 MiB 内存基线需要按实际仓库负载验证。
+
+### 离线验证
+
+```sh
+docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
+docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
+# 已安装 Git、Node 和官方 CNB CLI 时也可以直接运行
+node scripts/test-native-git.mjs
+```
+
+测试对比官方 MCP 初始化和工具描述，验证 CLI 调用转发及合成令牌的凭据助手输出，并通过本地 bare 仓库验证原生 MCP 工具链与拒绝场景。实际 CNB HTTPS 权限、分支规则、服务端 CI 与 OpenAI 隧道连接需要单独验收。
+
 ## CNB CI/CD
 
-将本项目同步至 CNB 后，`.cnb.yml` 在 CNB main push 事件构建并发布 AMD64/ARM64 镜像，使用当前仓库制品库，生成提交 SHA 标签和 latest。首次运行需验证构建机能拉取 GHCR/NPM 依赖，并确认 CNB 制品库的自动登录权限。生产 Deployment 建议使用已验证的提交 SHA 标签或 digest，而不是 latest。CNB 方式仍然保留。GitHub 同时提供 GHCR 构建工作流（公开仓库标准 runner，不使用私有仓库构建分钟数），GitHub 与 CNB 的同步仍需要另外建立。
+将本项目同步至 CNB 后，`.cnb.yml` 在 `feat/**` push 和目标为 main 的 PR 上运行离线测试。CNB main push 先运行同套测试，再构建并发布 AMD64/ARM64 镜像，使用当前仓库制品库，生成提交 SHA 标签和 latest。首次运行需验证构建机能拉取 GHCR/NPM 依赖，并确认 CNB 制品库的自动登录权限。生产 Deployment 建议使用已验证的提交 SHA 标签或 digest，而不是 latest。CNB 方式仍然保留。GitHub 同时提供 GHCR 构建工作流（公开仓库标准 runner，不使用私有仓库构建分钟数），GitHub 与 CNB 的同步仍需要另外建立。
 
 ## 安全与验收
 
