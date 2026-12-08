@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,32 @@ import { randomUUID } from 'node:crypto';
 
 const host = 'cnb.cool';
 const textLimit = 128 * 1024;
-const workspaceLimit = 4;
+const MIB = 1024 * 1024;
+const exec = promisify(execFile);
+const maxPageSize = 25;
+const maxRemotePageSize = 3;
+
+function integerSetting(value, name, min, max) {
+  const parsed = typeof value === 'number' ? value : /^\d+$/.test(value) ? Number(value) : NaN;
+  requireThat(Number.isSafeInteger(parsed) && parsed >= min && parsed <= max,
+    name + ' must be an integer between ' + min + ' and ' + max + '.');
+  return parsed;
+}
+
+// GNU du is included in the Debian runtime. Count allocated blocks, including
+// .git objects and ignored files, without following repository symlinks.
+async function diskBytes(path) {
+  try {
+    const { stdout } = await exec('du', ['-s', '-B1', '--', path], {
+      timeout: 15_000, maxBuffer: textLimit, env: { PATH: process.env.PATH, LC_ALL: 'C' },
+    });
+    const bytes = Number(/^\d+/.exec(stdout)?.[0]);
+    requireThat(Number.isSafeInteger(bytes) && bytes >= 0, 'Workspace usage is unavailable.');
+    return bytes;
+  } catch {
+    throw new ToolError('Workspace usage is unavailable. Check the workspace volume.');
+  }
+}
 const branchPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
 const pathPart = /^[\p{L}\p{N}_. @+()-]+$/u;
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -17,6 +43,10 @@ const str = { type: 'string' };
 const fields = {
   id: str, repo: str, branch: str, from: str, path: str, content: str, patch: str, message: str,
   paths: { type: 'array', items: str, minItems: 1, maxItems: 32 },
+  force: { type: 'boolean' }, dryRun: { type: 'boolean' }, verifyRemote: { type: 'boolean' },
+  offset: { type: 'integer', minimum: 0, maximum: 1000000 },
+  limit: { type: 'integer', minimum: 1, maximum: maxPageSize },
+  minIdleSeconds: { type: 'integer', minimum: 0, maximum: 31536000 },
 };
 
 const operations = {
@@ -30,7 +60,9 @@ const operations = {
   apply_patch: ['Apply a unified text patch to regular files.', ['id', 'patch']],
   commit: ['Commit only the listed regular file paths on an mcp/ branch.', ['id', 'message', 'paths']],
   push: ['Push the current mcp/ branch to the matching CNB branch (fast-forward only).', ['id']],
-  cleanup: ['Delete a workspace and discard its local changes and commits.', ['id']],
+  list_workspaces: ['List recoverable workspace IDs, branch, HEAD, dirty state, idle time and disk usage. Optionally verify all local branch tips against live remote refs (limit at most 3).', [], ['offset', 'limit', 'verifyRemote']],
+  gc: ['Preview safe idle-workspace cleanup (dryRun defaults to true). Set dryRun=false to remove only clean, remotely verified workspaces; use minIdleSeconds=0 for immediate candidates.', [], ['dryRun', 'minIdleSeconds', 'offset', 'limit']],
+  cleanup: ['Remove a clean, remotely verified workspace. force=true explicitly discards local changes and unpushed commits.', ['id'], ['force']],
 };
 
 export const gitTools = Object.entries(operations).map(([op, [description, required, optional = []]]) => ({
@@ -56,6 +88,11 @@ function validate(schema, args) {
       requireThat(Array.isArray(value) && value.length >= 1 && value.length <= 32 &&
         value.every(path => typeof path === 'string'), 'Provide 1 to 32 paths.');
       for (const path of value) rejectSecret(path);
+    } else if (schema.properties[key].type === 'boolean') {
+      requireThat(typeof value === 'boolean', 'Invalid boolean argument: ' + key);
+    } else if (schema.properties[key].type === 'integer') {
+      const { minimum, maximum } = schema.properties[key];
+      requireThat(Number.isSafeInteger(value) && value >= minimum && value <= maximum, 'Invalid integer argument: ' + key);
     } else {
       requireThat(typeof value === 'string' && Buffer.byteLength(value) <= textLimit &&
         !value.includes('\0') && Buffer.from(value).toString('utf8') === value, 'Invalid text argument: ' + key);
@@ -135,7 +172,7 @@ function gitFailure(command, code, stderr) {
     (reasons.find(([pattern]) => pattern.test(stderr))?.[1] ?? 'Check the arguments and workspace status.'));
 }
 
-function runGit(dir, command, args, { input, network = false, index, home, extraSettings = [] } = {}) {
+function runGit(dir, command, args, { input, network = false, index, home, extraSettings = [], timeoutMs } = {}) {
   const env = {
     PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
@@ -157,7 +194,7 @@ function runGit(dir, command, args, { input, network = false, index, home, extra
         try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       }
     };
-    const timeout = setTimeout(() => stop('operation timed out.'), network ? 60_000 : 15_000);
+    const timeout = setTimeout(() => stop('operation timed out.'), timeoutMs ?? (network ? 60_000 : 15_000));
     const collect = stream => {
       const chunks = [];
       let size = 0;
@@ -200,14 +237,130 @@ function rejectSecret(value) {
   requireThat(!token || !value.includes(token), 'The file or argument contains the configured CNB credential.');
 }
 
-export async function createGitService({ extraSettings = [] } = {}) {
+export async function createGitService({
+  extraSettings = [], now = Date.now,
+  quotaMiB = process.env.CNB_GIT_WORKSPACE_QUOTA_MIB ?? '2048',
+  idleTtlSeconds = process.env.CNB_GIT_IDLE_TTL_SECONDS ?? '86400',
+} = {}) {
+  const quotaBytes = integerSetting(quotaMiB, 'CNB_GIT_WORKSPACE_QUOTA_MIB', 1, 1048576) * MIB;
+  const idleTtl = integerSetting(idleTtlSeconds, 'CNB_GIT_IDLE_TTL_SECONDS', 0, 31536000);
   const root = await fs.mkdtemp(join(process.env.CNB_GIT_WORKSPACE_ROOT || tmpdir(), 'cnb-git-'));
   const home = join(root, 'home');
   await fs.mkdir(home, { mode: 0o700 });
   const workspaces = new Map();
   let busy = false;
 
+  function runIn(workspace, command, params, options) {
+    return runGit(workspace.dir, command, params, { ...options, home, extraSettings });
+  }
+
+  function idleSeconds(workspace) {
+    return Math.max(0, Math.floor((now() - workspace.lastUsedAt) / 1000));
+  }
+
+  async function inspect(id, workspace, verifyRemote = false) {
+    const result = {
+      id, repo: workspace.repo, branch: null, head: null,
+      dirty: null, localBranches: [], remoteState: 'unverified',
+      idleSeconds: idleSeconds(workspace), lastUsedAt: workspace.lastUsedAt,
+      diskBytes: null, safeToRemove: false,
+    };
+    const run = (command, params, options) => runIn(workspace, command, params, options);
+    try {
+      result.diskBytes = await diskBytes(workspace.dir);
+      result.branch = (await run('branch', ['--show-current'])).trim() || null;
+      result.head = (await run('rev-parse', ['HEAD'])).trim();
+      // Ignored/untracked files can contain local work too. Never silently discard them.
+      result.dirty = Boolean(await run('status', [
+        '--porcelain', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none',
+      ]));
+      result.localBranches = (await run('for-each-ref', ['--format=%(refname)%09%(objectname)', 'refs/heads/']))
+        .trim().split('\n').filter(Boolean).map(line => {
+          const [ref, sha] = line.split('\t');
+          return { ref, sha };
+        });
+      if (!verifyRemote || result.dirty) return result;
+      // Use current advertised refs, not stale remote-tracking refs or a previous
+      // successful push. Exact tip equality is conservative with shallow history.
+      const advertised = await run('ls-remote', ['--heads', 'origin'], { network: true, timeoutMs: 15_000 });
+      const refs = new Map(advertised.trim().split('\n').filter(Boolean).map(line => {
+        const [sha, ref] = line.split('\t');
+        return [ref, sha];
+      }));
+      const allBranchesSaved = result.localBranches.every(({ ref, sha }) => refs.get(ref) === sha);
+      const headSaved = result.branch
+        ? refs.get('refs/heads/' + result.branch) === result.head
+        : [...refs.values()].includes(result.head);
+      result.remoteState = allBranchesSaved && headSaved ? 'saved' : 'not-confirmed';
+      result.safeToRemove = result.remoteState === 'saved';
+    } catch {
+      // A timeout, oversized Git response, offline remote, or unreadable checkout
+      // is never evidence that local work is disposable.
+      result.remoteState = 'unverified';
+      result.safeToRemove = false;
+    }
+    return result;
+  }
+
+  function page(items, args, remote = false) {
+    const offset = args.offset ?? 0;
+    const limit = args.limit ?? (remote ? maxRemotePageSize : maxPageSize);
+    requireThat(!remote || limit <= maxRemotePageSize, 'Remote verification limit is at most 3 per call.');
+    return { selected: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null };
+  }
+
+  async function remove(id, workspace) {
+    await fs.rm(workspace.dir, { recursive: true, force: true });
+    workspaces.delete(id);
+  }
+
+  async function collect(args, { automatic = false } = {}) {
+    const minIdleSeconds = args.minIdleSeconds ?? (idleTtl || 86400);
+    const dryRun = args.dryRun !== false;
+    const candidates = [...workspaces].filter(([, workspace]) => idleSeconds(workspace) >= minIdleSeconds)
+      .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+    const { selected, nextOffset } = page(candidates, args, true);
+    const checked = [];
+    for (const [id, workspace] of selected) {
+      const info = await inspect(id, workspace, true);
+      if (info.safeToRemove && !dryRun) {
+        await remove(id, workspace);
+        info.removed = true;
+      }
+      checked.push(info);
+    }
+    // Deleting items shifts the remaining list; continue at the adjusted offset.
+    const removed = checked.filter(info => info.removed).length;
+    return { dryRun, automatic, totalCandidates: candidates.length, checked, removed,
+      nextOffset: nextOffset === null ? null : nextOffset - removed };
+  }
+
+  // No fixed workspace count. Reject growth above the configured soft disk
+  // budget; preserve existing work even if a Git operation temporarily exceeds it.
+  // A filesystem/volume quota is still required for a hard physical limit.
+  async function checkCapacity(extraBytes = 0) {
+    const used = await diskBytes(root);
+    requireThat(used < quotaBytes && used + extraBytes <= quotaBytes,
+      'Workspace disk budget reached. List workspaces and safely clean up saved work, or increase CNB_GIT_WORKSPACE_QUOTA_MIB.');
+  }
+
+  let autoOffset = 0;
+  async function reclaimIdle() {
+    if (!idleTtl) return;
+    const result = await collect({ minIdleSeconds: idleTtl, dryRun: false, limit: 1, offset: autoOffset }, { automatic: true });
+    // Rotate through protected idle workspaces instead of getting stuck at the first.
+    autoOffset = result.nextOffset ?? 0;
+  }
+
   async function execute(op, args) {
+    if (op === 'list_workspaces') {
+      const items = [...workspaces].sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+      const { selected, nextOffset } = page(items, args, args.verifyRemote === true);
+      const entries = [];
+      for (const [id, workspace] of selected) entries.push(await inspect(id, workspace, args.verifyRemote === true));
+      return { workspaces: entries, total: items.length, nextOffset, diskBytes: await diskBytes(root), quotaBytes, idleTtlSeconds: idleTtl };
+    }
+    if (op === 'gc') return collect(args);
     const workspace = workspaces.get(args.id);
     requireThat(op === 'clone' || workspace, 'Unknown workspace ID.');
     const git = (command, params, options) =>
@@ -236,7 +389,8 @@ export async function createGitService({ extraSettings = [] } = {}) {
     switch (op) {
       case 'clone': {
         const url = repositoryUrl(args.repo);
-        requireThat(workspaces.size < workspaceLimit, 'Workspace limit reached. Clean up an existing workspace.');
+        await reclaimIdle();
+        await checkCapacity();
         const id = randomUUID();
         const dir = join(root, id);
         await fs.mkdir(dir, { mode: 0o700 });
@@ -248,7 +402,10 @@ export async function createGitService({ extraSettings = [] } = {}) {
           const branch = await defaultBranch(run);
           await fetch(run, branch);
           await run('checkout', ['--quiet', '--detach', 'refs/remotes/origin/' + branch]);
-          workspaces.set(id, { dir, initialDefault: branch });
+          // A failed/oversized clone has no user changes, so only its new directory
+          // may be rolled back. Never evict existing work to accommodate a clone.
+          await checkCapacity();
+          workspaces.set(id, { dir, repo: args.repo, initialDefault: branch, lastUsedAt: now() });
           return { id, defaultBranch: branch, detached: true };
         } catch (error) {
           await fs.rm(dir, { recursive: true, force: true });
@@ -256,6 +413,7 @@ export async function createGitService({ extraSettings = [] } = {}) {
         }
       }
       case 'fetch':
+        await checkCapacity();
         await fetch(git, args.branch);
         return { branch: args.branch, sha: (await git('rev-parse', ['refs/remotes/origin/' + args.branch])).trim() };
       case 'checkout': {
@@ -295,6 +453,7 @@ export async function createGitService({ extraSettings = [] } = {}) {
       }
       case 'write': {
         await currentBranch();
+        await checkCapacity(Buffer.byteLength(args.content));
         const path = await safePath(workspace.dir, args.path, { createParents: true });
         const mode = (await fs.stat(path).catch(error => {
           if (error.code !== 'ENOENT') throw error;
@@ -311,6 +470,7 @@ export async function createGitService({ extraSettings = [] } = {}) {
       }
       case 'apply_patch': {
         await currentBranch();
+        await checkCapacity(Buffer.byteLength(args.patch));
         requireThat(!/^(?:rename |copy |similarity index |dissimilarity index |GIT binary patch|Binary files |(?:old|new|deleted file|new file) mode (?!100(?:644|755)$)|index .* (?:120000|160000)$)/m.test(args.patch),
           'Only regular text patches are supported. Renames, copies, symlinks, and binary patches are disabled.');
         const paths = await git('apply', ['--numstat', '-z', '-'], { input: args.patch });
@@ -350,10 +510,15 @@ export async function createGitService({ extraSettings = [] } = {}) {
         await git('push', ['--porcelain', 'origin', ref + ':' + ref], network);
         return { branch, sha: (await git('rev-parse', ['HEAD'])).trim() };
       }
-      case 'cleanup':
-        await fs.rm(workspace.dir, { recursive: true, force: true });
-        workspaces.delete(args.id);
+      case 'cleanup': {
+        if (args.force !== true) {
+          const info = await inspect(args.id, workspace, true);
+          requireThat(info.safeToRemove,
+            'Workspace has local changes or remote preservation could not be verified. Push/save your work first; force=true explicitly discards it.');
+        }
+        await remove(args.id, workspace);
         return { removed: args.id };
+      }
     }
   }
 
@@ -369,11 +534,16 @@ export async function createGitService({ extraSettings = [] } = {}) {
         try {
           pending = execute(name.slice('cnb_git_'.length), args);
           const result = await pending;
-          for (const value of Object.values(result)) {
+          // New structured metadata can contain nested strings as well.
+          function checkResult(value) {
             if (typeof value === 'string') rejectSecret(value);
+            else if (value && typeof value === 'object') Object.values(value).forEach(checkResult);
           }
+          checkResult(result);
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
         } finally {
+          const workspace = workspaces.get(args.id);
+          if (workspace) workspace.lastUsedAt = now();
           busy = false;
         }
       } catch (error) {

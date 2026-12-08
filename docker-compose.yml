@@ -4,5 +4,5 @@ services:
     restart: unless-stopped
     env_file:
       - .env
-    tmpfs:
-      - /git-workspaces:rw,noexec,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0700
+    volumes:
+      - /git-workspaces

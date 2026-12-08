@@ -62,7 +62,7 @@ try:
     names = {tool["name"] for tool in tools}
     expected = {"cnb_run", "cnb_status", "cnb_login", "cnb_guide"} | {
         "cnb_git_" + name for name in ("clone", "fetch", "checkout", "status", "diff",
-                                        "read", "write", "apply_patch", "commit", "push", "cleanup")
+                                        "read", "write", "apply_patch", "commit", "push", "cleanup", "list_workspaces", "gc")
     }
     if missing := expected - names:
         raise RuntimeError("Missing MCP tools: " + ", ".join(sorted(missing)))

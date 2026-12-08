@@ -20,6 +20,8 @@ COPY --chmod=755 scripts/cnb-mcp.sh /usr/local/bin/cnb-mcp.sh
 COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs /usr/local/bin/
 RUN install -d -m 0700 -o node -g node /git-workspaces
 ENV CNB_GIT_WORKSPACE_ROOT=/git-workspaces \
+    CNB_GIT_WORKSPACE_QUOTA_MIB=2048 \
+    CNB_GIT_IDLE_TTL_SECONDS=86400 \
     HOME=/home/node \
     CNB_API_ENDPOINT=https://api.cnb.cool \
     CNB_HOST=cnb.cool \
@@ -33,8 +35,8 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["run"]
 
 FROM runtime AS offline-test
-COPY scripts/test-native-git.mjs /usr/local/bin/
-ENTRYPOINT ["node", "/usr/local/bin/test-native-git.mjs"]
+COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs /usr/local/bin/
+ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs"]
 CMD []
 
 FROM runtime AS production
