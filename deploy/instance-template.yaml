@@ -28,12 +28,17 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       # For a private GHCR package, create a docker-registry Secret in this
       # namespace and uncomment:
       # imagePullSecrets:
       #   - name: ghcr-pull
+      volumes:
+        - name: git-workspaces
+          emptyDir:
+            sizeLimit: 128Mi
       containers:
         - name: cnb-mcp
           image: ghcr.io/ripotala2024/cnb-mcp-tunnel:latest
@@ -45,12 +50,16 @@ spec:
             # Bound concurrency to reduce peak memory on small instances.
             - name: MCP_MAX_CONCURRENT_REQUESTS
               value: "1"
+          volumeMounts:
+            - name: git-workspaces
+              mountPath: /git-workspaces
           resources:
             requests:
               cpu: 50m
               memory: 64Mi
             limits:
               cpu: 500m
+              ephemeral-storage: 256Mi
               # 128Mi is experimental until real tunnel + CNB workload is tested.
               memory: 256Mi
           securityContext:

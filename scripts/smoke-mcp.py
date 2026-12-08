@@ -60,8 +60,12 @@ try:
     send({"id": 2, "method": "tools/list", "params": {}})
     tools = receive(2)["tools"]
     names = {tool["name"] for tool in tools}
-    if "cnb_run" not in names:
-        raise RuntimeError("Missing cnb_run tool")
+    expected = {"cnb_run", "cnb_status", "cnb_login", "cnb_guide"} | {
+        "cnb_git_" + name for name in ("clone", "fetch", "checkout", "status", "diff",
+                                        "read", "write", "apply_patch", "commit", "push", "cleanup")
+    }
+    if missing := expected - names:
+        raise RuntimeError("Missing MCP tools: " + ", ".join(sorted(missing)))
     peak = subprocess.run(
         ["docker", "exec", name, "cat", "/sys/fs/cgroup/memory.peak"],
         capture_output=True, text=True, check=False)

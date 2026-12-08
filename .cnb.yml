@@ -1,9 +1,25 @@
 # This pipeline runs only after this project is mirrored/pushed to CNB.
+"feat/**":
+  push:
+    - services:
+        - docker
+      stages: &offline-stages
+        - name: offline native Git MCP
+          script: &offline-test |
+            set -eu
+            docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
+            docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
 main:
+  pull_request:
+    - services:
+        - docker
+      stages: *offline-stages
   push:
     - services:
         - docker
       stages:
+        - name: offline native Git MCP
+          script: *offline-test
         - name: build and publish multi-arch image
           script: |
             set -eu

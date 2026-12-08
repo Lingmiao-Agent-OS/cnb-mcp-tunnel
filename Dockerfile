@@ -2,7 +2,7 @@
 ARG TUNNEL_VERSION=v0.0.22
 ARG NODE_VERSION=24-bookworm-slim
 FROM ghcr.io/openai/tunnel-client:${TUNNEL_VERSION} AS tunnel
-FROM node:${NODE_VERSION}
+FROM node:${NODE_VERSION} AS runtime
 ARG CNB_CLI_VERSION=1.25.3
 LABEL org.opencontainers.image.title="cnb-mcp-tunnel" \
       org.opencontainers.image.description="CNB MCP via OpenAI Secure MCP Tunnel"
@@ -17,7 +17,10 @@ RUN npm install -g --omit=dev "@cnbcool/cnb-cli@${CNB_CLI_VERSION}" \
  && cnb mcp --help
 COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 scripts/cnb-mcp.sh /usr/local/bin/cnb-mcp.sh
-ENV HOME=/home/node \
+COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs /usr/local/bin/
+RUN install -d -m 0700 -o node -g node /git-workspaces
+ENV CNB_GIT_WORKSPACE_ROOT=/git-workspaces \
+    HOME=/home/node \
     CNB_API_ENDPOINT=https://api.cnb.cool \
     CNB_HOST=cnb.cool \
     HEALTH_LISTEN_ADDR=127.0.0.1:8080 \
@@ -28,3 +31,10 @@ USER 1000:1000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8080/readyz || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["run"]
+
+FROM runtime AS offline-test
+COPY scripts/test-native-git.mjs /usr/local/bin/
+ENTRYPOINT ["node", "/usr/local/bin/test-native-git.mjs"]
+CMD []
+
+FROM runtime AS production
