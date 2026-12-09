@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+cnb-diagnosis-*.json
+report*.json

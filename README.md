@@ -63,6 +63,20 @@ kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 
 停用用户：`kubectl -n cnb-tunnel-chatgpt scale deployment/cnb-mcp-user01 --replicas=0`。
 
+## K3s 一键只读故障诊断（V1.1）
+
+在已配置 kubectl 的管理机上运行，无需修改 Deployment、Secret 或启动重复 Tunnel：
+
+```sh
+python3 tools/diagnose/cnb-tunnel-diagnose.py
+# 重启前额外核对远端分支引用；仅本机终端显示实例名称
+python3 tools/diagnose/cnb-tunnel-diagnose.py --verify-remote --local-names
+# 资源紧张时只读 Kubernetes 资源及日志
+python3 tools/diagnose/cnb-tunnel-diagnose.py --no-exec --no-network
+```
+
+报告仅保存在本机，默认脱敏。诊断结果不能自动授权重启；未知状态、脏工作区和未确认保存的提交均需先处理。独立工具不参与运行镜像构建。详见 [使用说明](tools/diagnose/README.md)、[主干 CI 证据](tools/diagnose/CI-EVIDENCE.md) 和 [离线回归记录](tools/diagnose/test-results.txt)。
+
 ## 原生 Git MCP
 
 启动脚本运行一个 stdio 代理。初始化、官方工具调用及消息仍由 `cnb mcp` 处理。代理在工具列表中补充 `cnb_git_*`。官方 CLI 的 `git` 模块包装 CNB OpenAPI，仓库工作树与 Git HTTPS 传输由镜像中的 Git 处理。镜像保留 CLI 1.25.3，离线可验证该版本及 1.25.15 的凭据助手行为。
