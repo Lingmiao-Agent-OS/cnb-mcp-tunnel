@@ -52,7 +52,7 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:0;width:min(560
 <div id="dashboard" hidden>
   <header class="app-header"><div class="header-inner">
     <div class="brand"><span class="brand-mark"><svg class="ico"><use href="#i-brand"/></svg></span><div class="brand-copy"><h1>CNB MCP Gateway</h1><p>统一 HTTPS MCP · 独立授权</p></div></div>
-    <div class="account"><span class="account-name"><span class="avatar">A</span>admin</span><button id="logout" type="button" class="secondary compact">退出登录</button></div>
+    <div class="account"><span class="account-name"><span class="avatar">A</span><span id="account-label">admin</span></span><button id="logout" type="button" class="secondary compact">退出登录</button></div>
   </div></header>
   <div class="tab-shell"><nav class="tabs" role="tablist" aria-label="管理功能" id="tabs">
     <button id="tab-overview" class="tab" type="button" role="tab" aria-controls="panel-overview" aria-selected="true" data-tab="overview"><svg class="ico"><use href="#i-overview"/></svg>运行概览</button>
@@ -103,7 +103,7 @@ dialog{border:1px solid var(--border);border-radius:16px;padding:0;width:min(560
     </section>
     <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
       <div class="page-heading"><div><h2>管理员设置</h2><p>仅用于管理网关，不涉及 CNB 仓库权限。</p></div></div>
-      <div class="two-col"><article class="panel"><div class="panel-head"><div><h3>修改管理员密码</h3><p>修改成功后需重新登录。</p></div></div><form id="password-form" class="stack form-narrow"><label class="field">当前密码<input id="current-password" type="password" autocomplete="current-password" required></label><label class="field">新密码<input id="new-password" type="password" autocomplete="new-password" placeholder="至少 16 字节" required></label><label class="field">确认新密码<input id="confirm-password" type="password" autocomplete="new-password" required></label><div class="actions"><button class="primary" type="submit">修改密码</button></div></form></article>
+      <div class="two-col"><article class="panel"><div class="panel-head"><div><h3>修改管理员密码</h3><p>修改成功后需重新登录。</p></div></div><p id="sso-password-note" hidden>当前使用 Agent-OS 统一认证。应急密码请通过受保护的本地登录入口维护。</p><form id="password-form" class="stack form-narrow"><label class="field">当前密码<input id="current-password" type="password" autocomplete="current-password" required></label><label class="field">新密码<input id="new-password" type="password" autocomplete="new-password" placeholder="至少 16 字节" required></label><label class="field">确认新密码<input id="confirm-password" type="password" autocomplete="new-password" required></label><div class="actions"><button class="primary" type="submit">修改密码</button></div></form></article>
       <article class="panel"><div class="panel-head"><h3>管理员账户</h3><span class="avatar">A</span></div><div class="summary-list"><div class="summary-item"><span>用户名</span><strong>admin</strong></div><div class="summary-item"><span>管理身份</span><strong>唯一管理员</strong></div></div><p class="form-note">修改密码后所有管理员会话失效；已签发的 MCP 接入密钥及 Git 工作区不受影响。</p></article></div>
     </section>
   </main>
