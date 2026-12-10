@@ -15,7 +15,7 @@ spec.loader.exec_module(module)
 
 class TestExport(unittest.TestCase):
     def test_manifest(self):
-        url = "https://cnb-mcp.example.test/mcp"
+        url = "https://cnb-mcp.example.test"
         files = module.manifests(url)
         auth = files["mcp.json"]["mcpServers"]["cnb"]["extensions"]["com.openai"]["auth"]
         self.assertEqual(auth, {"type": "api_key", "headerScheme": "bearer"})

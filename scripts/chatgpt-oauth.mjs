@@ -311,9 +311,9 @@ export function createChatGptOAuth({root,getIssuer,getAccount,authenticateKey,fe
         }
         if(path==='/oauth/authorize'&&req.method==='GET'){
           rate('authorize-get',120);prune();
-          const p=params(url.searchParams),client=await authorizationClient(p.client_id);
+          const p=params(url.searchParams),requestedIssuer=issuer,client=await authorizationClient(p.client_id);
           synchronize();
-          if(!issuer||!client||!allowedRedirect(p.redirect_uri)||!client.redirects.includes(p.redirect_uri))fail('invalid_request');
+          if(!issuer||issuer!==requestedIssuer||!client||!allowedRedirect(p.redirect_uri)||!client.redirects.includes(p.redirect_uri))fail('invalid_request');
           const f={issuer,client:client.id,redirect:p.redirect_uri,state:p.state||'',resource:normalizedResource(p.resource,issuer),challenge:p.code_challenge,expires:now()+FLOW_SECONDS,attempts:0};
           if(typeof p.state!=='string'||!p.state||p.state.length>1024)fail('invalid_request');
           if(p.response_type!=='code')return redirect(res,f,{error:'unsupported_response_type'});

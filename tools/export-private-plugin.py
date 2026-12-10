@@ -10,11 +10,11 @@ from urllib.parse import urlsplit
 
 def manifests(url):
     if not isinstance(url, str) or re.search(r"[\s\x00-\x1f\x7f]", url) or "?" in url or "#" in url:
-        raise ValueError("Use an HTTPS /mcp URL without credentials, query or fragment")
+        raise ValueError("Use an HTTPS MCP root or /mcp URL without credentials, query or fragment")
     parsed = urlsplit(url)
     _ = parsed.port  # Validate port syntax.
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.path != "/mcp" or parsed.query or parsed.fragment:
-        raise ValueError("Use an HTTPS /mcp URL without credentials, query or fragment")
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.path not in ("", "/", "/mcp") or parsed.query or parsed.fragment:
+        raise ValueError("Use an HTTPS MCP root or /mcp URL without credentials, query or fragment")
     return {
         "plugin.json": {
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",

@@ -63,7 +63,7 @@ try{
   await page.locator('#toggle-password').click();assert.equal(await page.locator('#admin-token').getAttribute('type'),'password');
   await page.locator('#admin-token').press('Enter');await page.locator('#dashboard').waitFor({state:'visible'});
   assert(await page.locator('#auth').isHidden());assert(await page.locator('#panel-overview').isVisible());
-  const fallback=new URL(page.url()).origin+'/mcp';
+  const fallback=new URL(page.url()).origin;
   assert.equal(await page.locator('#overview-endpoint').textContent(),fallback);
   assert((await page.locator('#overview-endpoint-state').textContent()).includes('参考'));
   assert.equal(await page.locator('#overview-active').textContent(),'0 / 32');
@@ -88,9 +88,9 @@ try{
   await page.locator('#endpoint-input').fill('https://cnb-mcp.example.test/mcp');
   await page.locator('#save-endpoint').click();
   await page.locator('#endpoint-editor').waitFor({state:'hidden'});
-  assert.equal(await page.locator('#overview-endpoint').textContent(),'https://cnb-mcp.example.test/mcp');
+  assert.equal(await page.locator('#overview-endpoint').textContent(),'https://cnb-mcp.example.test');
   await page.locator('#edit-endpoint').click();
-  assert.equal(await page.locator('#endpoint-input').inputValue(),'https://cnb-mcp.example.test/mcp');
+  assert.equal(await page.locator('#endpoint-input').inputValue(),'https://cnb-mcp.example.test');
   assert((await page.locator('#endpoint-source').textContent()).includes('后台保存'));
   await page.locator('#endpoint-input').fill('');
   await page.locator('#save-endpoint').click();
@@ -101,7 +101,7 @@ try{
   await page.locator('#endpoint-input').fill('https://cnb-mcp.example.test/mcp');
   await page.locator('#save-endpoint').click();
   await page.locator('#endpoint-editor').waitFor({state:'hidden'});
-  assert.equal(await page.locator('#overview-endpoint').textContent(),'https://cnb-mcp.example.test/mcp');
+  assert.equal(await page.locator('#overview-endpoint').textContent(),'https://cnb-mcp.example.test');
   await page.locator('#copy-overview-url').click();
   await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('MCP 地址'));
   assert(await page.locator('#toast').isVisible());await page.locator('#dismiss-toast').click();assert(await page.locator('#toast').isHidden());
@@ -114,7 +114,7 @@ try{
     await page.locator('#save-entry').click();
     await page.locator('#issued').waitFor({state:'visible'});
     assert.equal((await page.locator('#issued-token').inputValue()).length,43);
-    assert.equal(await page.locator('#mcp-url').textContent(),'https://cnb-mcp.example.test/mcp');
+    assert.equal(await page.locator('#mcp-url').textContent(),'https://cnb-mcp.example.test');
     await page.keyboard.press('Escape');assert(await page.locator('#issued').isVisible(),'one-time credentials should not close accidentally');
     await page.locator('#hide-issued').click();
     assert.equal(await page.locator('#issued-token').inputValue(),'');
