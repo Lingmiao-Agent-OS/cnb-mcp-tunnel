@@ -55,14 +55,14 @@ function loggedOut(message='',ok=false){
   clearIssued();clearEditor();$('password-form').reset();
   $('connections').replaceChildren();$('logs').replaceChildren();$('connection-search').value='';$('connection-type').value='';$('connection-status').value='';$('log-search').value='';
   $('admin-token').value='';$('admin-token').type='password';$('toggle-password').textContent='显示';$('toggle-password').setAttribute('aria-pressed','false');$('toggle-password').setAttribute('aria-label','显示密码');
-  $('dashboard').hidden=true;$('auth').hidden=false;
+  $('dashboard').hidden=true;$('auth').hidden=false;$('password-form').hidden=false;$('sso-password-note').hidden=true;write('account-label','admin');
   selectTab('overview');notice('login-message',message,ok);
 }
 async function api(path,method='GET',data){
   const captured=token;
   let r;
   try{
-    r=await fetch(path,{method,headers:{...(captured?{Authorization:'Bearer '+captured}:{}),...(data!==undefined?{'Content-Type':'application/json'}:{})},...(data!==undefined?{body:JSON.stringify(data)}:{})});
+    r=await fetch(path,{method,headers:{...(captured==='sso'?{'X-Agent-OS-CSRF':'1'}:captured?{Authorization:'Bearer '+captured}:{}),...(data!==undefined?{'Content-Type':'application/json'}:{})},...(data!==undefined?{body:JSON.stringify(data)}:{})});
   }catch{throw new Error('无法连接网关，请检查服务后重试');}
   let result;
   try{result=await r.json();}catch{throw new Error('服务返回异常，请刷新后重试');}
@@ -184,6 +184,7 @@ $('login-form').addEventListener('submit',async event=>{
   finally{loginBusy=false;$('login').disabled=false;write('login','登录');}
 });
 $('logout').addEventListener('click',async()=>{
+  if(token==='sso'){loggedOut();location.assign('/oauth2/sign_out?rd=%2Fsigned-out');return;}
   try{await api('/api/admin/logout','POST');}catch{}finally{loggedOut();}
 });
 $('limit').addEventListener('input',()=>{limitDirty=true;});
@@ -259,3 +260,16 @@ setInterval(async()=>{
   refreshing=true;
   try{await refresh();}catch(error){showError(error);}finally{refreshing=false;}
 },10000);
+
+async function restoreSso(){
+  const initial=epoch;
+  try{
+    const r=await fetch('/api/admin/session',{headers:{'X-Agent-OS-CSRF':'1'},cache:'no-store',redirect:'error'});
+    if(!r.ok||!(await r.json()).sso||initial!==epoch||loginBusy||token)return;
+    token='sso';epoch++;selectTab('overview');await refresh();
+    if(token!=='sso')return;
+    $('password-form').hidden=true;$('sso-password-note').hidden=false;write('account-label','Agent-OS 管理员');
+    $('auth').hidden=true;$('dashboard').hidden=false;notice('login-message');
+  }catch(error){if(token==='sso')loggedOut('统一登录连接失败，请重新打开管理入口');}
+}
+void restoreSso();
