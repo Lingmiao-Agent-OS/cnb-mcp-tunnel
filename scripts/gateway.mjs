@@ -106,6 +106,7 @@ const killGroup = (child, signal) => {
 export async function createGateway({
   root, keyHex, adminToken, adminPassword, publicUrl=process.env.GATEWAY_PUBLIC_MCP_URL,
   ssoProxyKey=process.env.GATEWAY_SSO_PROXY_KEY, ssoOrigin=process.env.GATEWAY_SSO_ORIGIN,
+  adminFrameOrigin=process.env.GATEWAY_ADMIN_FRAME_ORIGIN,
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
@@ -114,6 +115,11 @@ export async function createGateway({
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
   const proxyAdmin=createProxyAdminAuth({key:ssoProxyKey,origin:ssoOrigin});
+  if(adminFrameOrigin){
+    let allowed;
+    try{allowed=new URL(adminFrameOrigin);}catch{throw new Error('Invalid GATEWAY_ADMIN_FRAME_ORIGIN');}
+    if(!ssoProxyKey||!ssoOrigin||allowed.protocol!=='https:'||allowed.origin!==adminFrameOrigin||allowed.username||allowed.password||adminFrameOrigin===ssoOrigin)throw new Error('GATEWAY_ADMIN_FRAME_ORIGIN requires SSO and a distinct exact HTTPS console origin');
+  }
   const endpoint=publicMcpUrl(publicUrl);
   const key = Buffer.from(keyHex, 'hex');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
@@ -234,9 +240,10 @@ export async function createGateway({
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && ['/healthz', '/readyz'].includes(url.pathname)) return json(res, closing ? 503 : 200, { ok: !closing });
       if (req.method === 'GET' && ['/', '/admin', '/admin.js'].includes(url.pathname)) {
+        const frameAncestors=adminFrameOrigin&&url.pathname!=='/admin.js'&&proxyAdmin.trustedNavigation(req)?adminFrameOrigin:"'none'";
         res.writeHead(200, {
           'Content-Type': url.pathname !== '/admin.js' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors ${frameAncestors}; base-uri 'none'; form-action 'none'`,
           'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
         });
         return res.end(url.pathname !== '/admin.js' ? adminHtml : adminJs);
