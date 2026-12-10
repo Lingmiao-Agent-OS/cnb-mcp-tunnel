@@ -118,7 +118,7 @@ export async function createGateway({
   if(adminFrameOrigin){
     let allowed;
     try{allowed=new URL(adminFrameOrigin);}catch{throw new Error('Invalid GATEWAY_ADMIN_FRAME_ORIGIN');}
-    if(!ssoProxyKey||!ssoOrigin||allowed.protocol!=='https:'||allowed.origin!==adminFrameOrigin||allowed.username||allowed.password||adminFrameOrigin===ssoOrigin)throw new Error('GATEWAY_ADMIN_FRAME_ORIGIN requires SSO and a distinct exact HTTPS console origin');
+    if(!ssoProxyKey||!ssoOrigin||allowed.protocol!=='https:'||allowed.origin!==adminFrameOrigin||allowed.username||allowed.password||adminFrameOrigin===ssoOrigin||!(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(allowed.hostname)))throw new Error('GATEWAY_ADMIN_FRAME_ORIGIN requires SSO and a distinct exact HTTPS console origin');
   }
   const endpoint=publicMcpUrl(publicUrl);
   const key = Buffer.from(keyHex, 'hex');
