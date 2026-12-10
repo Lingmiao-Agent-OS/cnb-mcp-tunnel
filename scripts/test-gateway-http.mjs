@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createGateway } from './gateway.mjs';
+import { loginAdmin } from './test-admin-helper.mjs';
 
 const root=await fs.mkdtemp(join(tmpdir(),'gateway-http-test-'));
 const adminToken='fixture-admin-'+'b'.repeat(40),keyHex='ab'.repeat(32);
@@ -23,7 +24,7 @@ const code=[
   "else if(m.method==='tools/call'){const release=await acquireGate(process.env.CNB_MCP_GATE_SOCKET);await new Promise(r=>setTimeout(r,500));release();result={content:[{type:'text',text:process.env.CNB_TOKEN}]};}",
   "out({jsonrpc:'2.0',id:m.id,result});}",
 ].join('\n');
-let gateway,origin;
+let gateway,origin,sessionToken;
 async function start(){
   gateway=await createGateway({root,keyHex,adminToken,globalLimit:1,launchHttp:env=>{
     assert(!env.GATEWAY_MASTER_KEY&&!env.CONTROL_PLANE_API_KEY&&!env.GATEWAY_ADMIN_TOKEN);
@@ -31,8 +32,9 @@ async function start(){
     return spawn(process.execPath,['--input-type=module','-e',code],{env,detached:true,stdio:['pipe','pipe','ignore']});
   }});
   gateway.server.listen(0,'127.0.0.1');await once(gateway.server,'listening');origin='http://127.0.0.1:'+gateway.server.address().port;
+  sessionToken=await loginAdmin(origin,adminToken);
 }
-const admin=(path,method='GET',data)=>fetch(origin+path,{method,headers:{Authorization:'Bearer '+adminToken,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});
+const admin=(path,method='GET',data)=>fetch(origin+path,{method,headers:{Authorization:'Bearer '+sessionToken,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});
 const add=async name=>{const r=await admin('/api/connections','POST',{type:'http',name,cnbToken:'fixture-'+name,enabled:true});assert.equal(r.status,201);return r.json();};
 const mcp=(token,session,msg,extra={},method='POST')=>fetch(origin+'/mcp',{method,headers:{Authorization:'Bearer '+token,Accept:'application/json, text/event-stream',...(msg?{'Content-Type':'application/json'}:{}),...(session?{'Mcp-Session-Id':session,'Mcp-Protocol-Version':'2025-03-26'}:{}),...extra},...(msg?{body:JSON.stringify(msg)}:{})});
 const req=(method,params={},id=1)=>({jsonrpc:'2.0',id,method,params});

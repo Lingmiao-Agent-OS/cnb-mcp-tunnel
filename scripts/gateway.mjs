@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
+import { createAdminAuth } from './admin-auth.mjs';
+import { publicMcpUrl } from './public-mcp-url.mjs';
 import { createGate } from './request-gate.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -102,21 +104,22 @@ const killGroup = (child, signal) => {
   catch (error) { if (error.code !== 'ESRCH') throw error; }
 };
 export async function createGateway({
-  root, keyHex, adminToken,
+  root, keyHex, adminToken, adminPassword, publicUrl=process.env.GATEWAY_PUBLIC_MCP_URL,
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
   launchHttp, httpIdleMs, globalLimit=Number(process.env.GATEWAY_MAX_CONCURRENT_REQUESTS||8),
 } = {}) {
-  if (!/^[0-9a-fA-F]{64}$/.test(keyHex || '') || typeof adminToken !== 'string' || adminToken.length < 32)
-    throw new Error('GATEWAY_MASTER_KEY (64 hex characters) and GATEWAY_ADMIN_TOKEN (32+ characters) are required');
+  if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
+    throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
+  const endpoint=publicMcpUrl(publicUrl);
   const key = Buffer.from(keyHex, 'hex');
-  const expected = Buffer.from('Bearer ' + adminToken);
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
   const path = join(root, 'connections.enc.json');
   let entries;
   try { entries = unseal(key, await fs.readFile(path, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; entries = []; }
+  const admin=await createAdminAuth({root,bootstrapPassword:adminPassword||adminToken,atomicWrite});
   const slots = new Map(), logs = [];
   const limitPath=join(root,'concurrency.json');
   try { globalLimit=JSON.parse(await fs.readFile(limitPath,'utf8')).limit; } catch(e){if(e.code!=='ENOENT')throw e;}
@@ -228,20 +231,39 @@ export async function createGateway({
     try {
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && ['/healthz', '/readyz'].includes(url.pathname)) return json(res, closing ? 503 : 200, { ok: !closing });
-      if (req.method === 'GET' && ['/', '/admin.js'].includes(url.pathname)) {
+      if (req.method === 'GET' && ['/', '/admin', '/admin.js'].includes(url.pathname)) {
         res.writeHead(200, {
-          'Content-Type': url.pathname === '/' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
+          'Content-Type': url.pathname !== '/admin.js' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
           'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
         });
-        return res.end(url.pathname === '/' ? adminHtml : adminJs);
+        return res.end(url.pathname !== '/admin.js' ? adminHtml : adminJs);
       }
       if (url.pathname==='/mcp') return await http.handle(req,res);
       if (!url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
-      const actual = Buffer.from(req.headers.authorization || '');
-      if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return json(res, 401, { error: 'Unauthorized' });
+      const adminHeader=req.headers.authorization;
+      if(req.method==='POST'&&url.pathname==='/api/admin/login'){
+        if(closing)return json(res,503,{error:'Gateway shutting down'});
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        return json(res,200,await admin.login(await readBody(req)));
+      }
+      if(!admin.authorized(adminHeader))return json(res,401,{error:'Unauthorized'});
+      if(req.method==='POST'&&url.pathname==='/api/admin/logout'){
+        admin.logout(adminHeader);return json(res,200,{ok:true});
+      }
+      if(req.method==='POST'&&url.pathname==='/api/admin/password'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          await admin.change(adminHeader,input);
+          event('admin','administrator password changed');
+          return {ok:true};
+        });
+        mutation=task.catch(()=>{});return json(res,200,await task);
+      }
       if (req.method === 'GET' && url.pathname === '/api/overview') {
-        return json(res, 200, { connections: await overview(), logs, processRssBytes: process.memoryUsage().rss, concurrency:gate.stats(), http:http.stats() });
+        return json(res, 200, { connections: await overview(), logs, processRssBytes: process.memoryUsage().rss, concurrency:gate.stats(), http:http.stats(), publicMcpUrl:endpoint });
       }
       if(req.method==='PATCH'&&url.pathname==='/api/settings'){
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
@@ -249,6 +271,7 @@ export async function createGateway({
         if(!Number.isInteger(input?.limit)||input.limit<1||input.limit>128||Object.keys(input).length!==1)fail('Concurrency must be 1–128');
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
+          admin.requireAdmin(adminHeader);
           await atomicWrite(limitPath,JSON.stringify({limit:input.limit}));
           gate.setLimit(input.limit);return gate.stats();
         });
@@ -258,6 +281,7 @@ export async function createGateway({
       if(rotateId){
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
+          admin.requireAdmin(adminHeader);
           const old=entries.find(e=>e.id===rotateId&&e.type==='http');
           if(!old)fail('Unknown HTTP connection');
           const accessToken=randomBytes(32).toString('base64url');
@@ -276,6 +300,7 @@ export async function createGateway({
       const input = await readBody(req);
       const task = mutation.then(async () => {
         if (closing) fail('Gateway shutting down');
+        admin.requireAdmin(adminHeader);
         const old = update ? entries.find(e => e.id === id) : undefined;
         if (update && !old) fail('Unknown connection');
         let accessToken;
@@ -299,7 +324,7 @@ export async function createGateway({
       mutation = task.catch(() => {});
       return json(res, create ? 201 : 200, await task);
     } catch (error) {
-      if (!res.headersSent) json(res, error.public ? 400 : 500, { error: error.public ? error.message : 'Operation failed; check gateway state' });
+      if (!res.headersSent) json(res, error.status || (error.public ? 400 : 500), { error: error.public ? error.message : 'Operation failed; check gateway state' });
       else res.end();
     }
   });
@@ -311,6 +336,7 @@ export async function createGateway({
     async close() {
       closing = true;
       await mutation;
+      admin.close();
       await Promise.all([...slots.keys()].map(stop));
       await http.close();
       await gate.close();

@@ -2,20 +2,20 @@
 
 独立的 CNB 官方 MCP + OpenAI Secure MCP Tunnel 容器。一个镜像服务多个 CNB 账号，每个账号通过独立 Deployment/Pod、Secret 和 Tunnel ID 隔离。无需 Kubernetes Service、Ingress、PVC，也不需要暴露公网端口。
 
-## V2 多 Tunnel 网关（内部测试版）
+## V2.1 HTTPS 优先网关（候选）
 
-新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前为内部测试版，已增加私有 Bearer HTTP MCP 直连及全局工具并发控制，ChatGPT OAuth 仍未实现，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
+新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前为内部测试版，已增加私有 Bearer HTTP MCP 直连及全局工具并发控制，ChatGPT 私有插件 Bearer 接入仍需现场验证；未引入 OAuth，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
 
 Docker Compose 网关部署（默认拉取 GHCR 最新镜像）：
 
 ```sh
 cp .env.gateway.example .env.gateway
 chmod 600 .env.gateway
-# 仅首次安装：填写两个独立的随机密钥（各使用 openssl rand -hex 32）。升级时保持原密钥不变。
+# 仅首次安装：填写两个独立的随机密钥（主密钥和初始管理员密码分别使用 openssl rand -hex 32）。升级时保持原密钥不变。
 docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
 ```
 
-访问 `http://127.0.0.1:8082`；远程服务器建议 SSH 端口转发。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
+访问 `http://127.0.0.1:8082/admin`，用户名固定 `admin`，密码为首次配置的 `GATEWAY_ADMIN_PASSWORD`（旧版 `GATEWAY_ADMIN_TOKEN` 可作初始密码）。密码修改后以持久化密码为准，旧环境变量不会恢复密码。远程服务器建议 SSH 端口转发；公网仅使用 Nginx 模板暴露 `/mcp`。详见 [HTTPS 与私有插件](docs/gateway-v2.1.md)。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
 
 ## 前置条件
 

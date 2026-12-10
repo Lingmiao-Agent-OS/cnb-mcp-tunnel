@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createGateway } from './gateway.mjs';
+import { loginAdmin } from './test-admin-helper.mjs';
 
 const root = await fs.mkdtemp(join(tmpdir(), 'cnb-gateway-test-'));
 const adminToken = 'fixture-admin-' + 'a'.repeat(40);
 const keyHex = '12'.repeat(32);
-let gateway, origin;
+let gateway, origin, sessionToken;
 const children = [];
 const launch = env => {
   assert(!env.GATEWAY_MASTER_KEY && !env.GATEWAY_ADMIN_TOKEN);
@@ -20,8 +21,9 @@ async function start() {
   gateway = await createGateway({ root, keyHex, adminToken, launch, restartMs: 100 });
   gateway.server.listen(0, '127.0.0.1'); await once(gateway.server, 'listening');
   origin = 'http://127.0.0.1:' + gateway.server.address().port;
+  sessionToken=await loginAdmin(origin,adminToken);
 }
-const call = (path, method = 'GET', body, auth = true) => fetch(origin + path, { method, headers: { ...(auth ? { Authorization: 'Bearer ' + adminToken } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+const call = (path, method = 'GET', body, auth = true) => fetch(origin + path, { method, headers: { ...(auth ? { Authorization: 'Bearer ' + sessionToken } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 const entry = n => ({ name: n, tunnelId: 'tunnel_' + n, cnbToken: 'fixture-cnb-' + n, runtimeKey: 'fixture-runtime-' + n, enabled: true });
 const state = async () => (await (await call('/api/overview')).json()).connections;
 async function waitFor(predicate) {

@@ -45,9 +45,19 @@ compose up -d --wait --wait-timeout 90
 first="$(compose ps -q cnb-mcp-gateway)"
 before="$(docker inspect -f '{{.Image}}' "$first")"
 endpoint="http://$(compose port cnb-mcp-gateway 8082)"
-auth="Authorization: Bearer compose-offline-test-admin-token-not-a-real-credential"
+login_admin() {
+  local password="$1"
+  python3 -c 'import json,sys;print(json.dumps({"username":"admin","password":sys.argv[1]}))' "$password" \
+    | curl -fsS -H 'Content-Type: application/json' --data-binary @- "$endpoint/api/admin/login" \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin)["sessionToken"])'
+}
+initial_password=compose-offline-test-admin-token-not-a-real-credential
+new_password=compose-updated-admin-password-not-a-real-credential
+auth="Authorization: Bearer $(login_admin "$initial_password")"
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"type":"http","name":"compose-persistence","cnbToken":"fixture-only","enabled":false}' "$endpoint/api/connections" > "$tmp/created.json"
 python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["id"] and x["accessToken"]' "$tmp/created.json"
+python3 -c 'import json,sys;print(json.dumps({"currentPassword":sys.argv[1],"newPassword":sys.argv[2]}))' "$initial_password" "$new_password" \
+  | curl -fsS -H "$auth" -H 'Content-Type: application/json' --data-binary @- "$endpoint/api/admin/password" >/dev/null
 # Publish a distinct image ID under the same latest tag without changing
 # the application's behavior. No manual compose pull or force-recreate.
 printf 'FROM %s\nLABEL io.cnb.compose-ci.revision="second"\n' "$image" | docker build -t "$remote" - >/dev/null
@@ -62,6 +72,7 @@ second="$(compose ps -q cnb-mcp-gateway)"
 test "$first" != "$second"
 test "$(docker inspect -f '{{.Image}}' "$second")" = "$after_expected"
 endpoint="http://$(compose port cnb-mcp-gateway 8082)"
+auth="Authorization: Bearer $(login_admin "$new_password")"
 curl -fsS -H "$auth" "$endpoint/api/overview" > "$tmp/overview.json"
 python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
-echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data"
+echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data and updated administrator password"

@@ -6,6 +6,9 @@ on:
       - Dockerfile
       - docker-compose*.yml
       - .env.gateway.example
+      - deploy/nginx-mcp.conf.example
+      - tools/export-private-plugin.py
+      - tools/test-export-private-plugin.py
       - .github/workflows/workspace-tests.yml
   workflow_dispatch:
 permissions:
@@ -23,6 +26,8 @@ jobs:
       - run: node scripts/test-workspace-lifecycle.mjs
       - run: node scripts/test-gateway.mjs
       - run: node scripts/test-gateway-http.mjs
+      - run: node scripts/test-admin-auth.mjs
+      - run: python3 tools/test-export-private-plugin.py
   offline-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

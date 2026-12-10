@@ -1,0 +1,39 @@
+# Place the log_format and limit_req_zone in nginx http context.
+# Put this server in the same http context. Replace the example domain and
+# certificate paths; use a trusted TLS certificate. Keep Compose bound to
+# 127.0.0.1:8082 and use SSH port-forward for the admin page.
+# Never add a generic location that proxies all gateway routes.
+log_format cnb_mcp_safe '$remote_addr $request_method $uri $status $request_time';
+limit_req_zone $binary_remote_addr zone=cnb_mcp_rate:10m rate=20r/s;
+
+server {
+    listen 443 ssl;
+    server_name cnb-mcp.example.com;
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    access_log /var/log/nginx/cnb-mcp-access.log cnb_mcp_safe;
+    error_log /var/log/nginx/cnb-mcp-error.log warn;
+
+    location = /mcp {
+        # Credentials are accepted in the Authorization header only.
+        if ($args != "") { return 400; }
+        limit_req zone=cnb_mcp_rate burst=40 nodelay;
+        limit_req_status 429;
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:8082/mcp;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_request_buffering on;
+        proxy_read_timeout 240s;
+        proxy_send_timeout 240s;
+    }
+
+    # /admin, /, /api/* and health endpoints are intentionally not public.
+    location / { return 404; }
+}
