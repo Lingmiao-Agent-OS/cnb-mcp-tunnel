@@ -8,3 +8,5 @@
 - 管理后台 /admin 应为自包含 HTML，打包时嵌入静态 JS 并计算 CSP SHA-256 哈希；保持 form-action 'none'，禁止脚本未初始化时启用登录控件，登录表单不得使用原生 GET 或命名凭据字段。浏览器测试必须覆盖仅 /admin 和 /api/* 可达、脚本路由被拦以及 CSP 阻止执行的场景。
 
 - OAuth 用户授权页必须使用真实浏览器 HTTPS 表单回归，不能只用手动填充 Origin/Cookie 的协议模拟测试。授权页 Referrer-Policy 采用 strict-origin，回调与 API 保留 no-referrer，禁止为兼容性放宽来源、CSRF Cookie、PKCE 或回调校验。错误提示不得输出密钥、Cookie、授权码或 state。
+
+- 会话生命周期管理仅作用于 HTTP MCP 协议状态。回收必须先冻结预览范围，确认时服务端原子复查活动版本及处理中/排队保护；不得因此停止 Worker、撤销 OAuth、删除工作区或自动重放工具。管理列表不暴露真实 MCP Session ID/凭据，查询统计不触发删除。容量与定时巡检独立；必须覆盖实际 HTTP 竞态及 Playwright 操作。

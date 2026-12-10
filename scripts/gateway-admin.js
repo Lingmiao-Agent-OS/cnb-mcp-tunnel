@@ -457,7 +457,7 @@ async function refreshSessions(){
   sessionRows=result.rows;sessionPageTotal=result.total;renderSessionRows();
 }
 for(const id of sessionFilters)$(id).addEventListener('change',()=>{
-  sessionOffset=0;selectedSessions.clear();sessionRows=[];renderSessionRows();refreshSessions().catch(showError);
+  sessionOffset=0;sessionPageTotal=0;selectedSessions.clear();sessionRows=[];renderSessionRows();refreshSessions().catch(showError);
 });
 for(const [id,step] of [['session-prev',-1],['session-next',1]])$(id).addEventListener('click',()=>{
   sessionOffset=Math.max(0,sessionOffset+step*sessionPageSize);selectedSessions.clear();refreshSessions().catch(showError);
