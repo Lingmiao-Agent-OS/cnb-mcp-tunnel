@@ -4,8 +4,8 @@ const $=id=>document.getElementById(id);
 const tabs=[...document.querySelectorAll('[data-tab]')];
 const labels={ready:'就绪',available:'可接入',starting:'连接中',retrying:'重连中',disabled:'已停用',stopping:'停止中',blocked:'已阻塞'};
 const eventLabels={'administrator password changed':'管理员密码已修改','public MCP URL updated':'MCP 对外服务地址已更新'};
-let token='',editing=null,connections=[],events=[],endpoint=null,activeTab='overview';
-let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false,endpointDirty=false;
+let token='',editing=null,connections=[],events=[],endpoint=null,endpointSource='unset',activeTab='overview';
+let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false;
 let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false,endpointBusy=false;
 const fmt=value=>Number.isFinite(value)?value.toLocaleString('zh-CN'):'—';
 const write=(id,value)=>{$(id).textContent=String(value);};
@@ -49,7 +49,9 @@ function clearEditor(){
   editing=null;$('entry-form').reset();notice('editor-message');
 }
 function loggedOut(message='',ok=false){
-  epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;rowsKey='';logsKey='';limitDirty=false;endpointDirty=false;$('endpoint-form').reset();
+  epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;endpointSource='unset';rowsKey='';logsKey='';limitDirty=false;
+  if($('endpoint-editor').open)$('endpoint-editor').close();
+  $('endpoint-form').reset();notice('endpoint-message');
   if($('editor').open)$('editor').close();
   if($('issued').open)$('issued').close();
   clearIssued();clearEditor();$('password-form').reset();
@@ -138,20 +140,23 @@ function renderLogs(){
   }
   $('logs').replaceChildren(fragment);write('log-count','显示 '+records.length+' / '+events.length+' 条事件');
 }
+function renderEndpoint(){
+  const automatic=location.origin+'/mcp';
+  const state=endpoint?'已指定 HTTPS 地址 · 尚未验证可达性':location.protocol==='https:'?'自动识别 · 当前 HTTPS 访问地址，尚未验证 MCP 可达性':'自动识别 · 当前 HTTP 访问地址（参考，适用于内网测试）';
+  for(const id of ['public-endpoint','overview-endpoint']){
+    write(id,endpoint||automatic);$(id).classList.toggle('configured',!!endpoint);
+    write(id+'-state',state);
+  }
+  write('endpoint-auto',automatic);
+  write('endpoint-source',endpoint?(endpointSource==='environment'?'当前使用环境变量指定的地址':'当前使用后台保存的自定义地址'):'当前使用自动识别地址');
+}
 function updateMetrics(data){
   const {concurrency:c,http:h}=data;
   write('total',fmt(connections.length));write('ready',fmt(connections.filter(ready).length));
   write('enabled',fmt(connections.filter(x=>x.enabled).length));write('disabled-summary',connections.filter(x=>!x.enabled).length+' 条接入已停用');
   write('rss',Math.round(data.processRssBytes/1048576)+' MiB');
   write('http-count',fmt(connections.filter(x=>x.type==='http').length));write('tunnel-count',fmt(connections.filter(x=>x.type==='tunnel').length));
-  const endpointText=endpoint||location.origin+'/mcp';
-  const state=endpoint?'已配置对外 HTTPS 地址（尚未验证外网可达性）':'当前访问地址（参考，未配置对外 HTTPS）';
-  for(const id of ['public-endpoint','overview-endpoint']){
-    write(id,endpointText);$(id).classList.toggle('configured',!!endpoint);
-    write(id+'-state',state);
-  }
-  if(!endpointDirty&&document.activeElement!==$('endpoint-input'))$('endpoint-input').value=endpoint||'';
-  write('endpoint-source',data.publicMcpUrlSource==='saved'?'当前使用后台保存的配置':data.publicMcpUrlSource==='environment'?'当前使用环境变量初始值':'未配置对外 HTTPS 地址');
+  renderEndpoint();
   write('overview-active',c.active+' / '+c.limit);write('overview-queued',fmt(c.queued));write('overview-workers',fmt(h.workers));write('overview-sessions',fmt(h.sessions));
   const ratio=c.limit>0?Math.min(100,Math.round(c.active/c.limit*100)):0;
   $('progress-fill').style.width=ratio+'%';$('progress-track').setAttribute('aria-valuenow',String(ratio));
@@ -171,7 +176,7 @@ async function refresh(){
   const current=epoch,serial=++refreshSerial;
   const data=await api('/api/overview');
   if(current!==epoch||serial!==refreshSerial||!token)return;
-  connections=data.connections;events=data.logs;endpoint=data.publicMcpUrl||null;
+  connections=data.connections;events=data.logs;endpoint=data.publicMcpUrl||null;endpointSource=data.publicMcpUrlSource||'unset';
   updateMetrics(data);
   if(activeTab==='connections')renderConnections();
   if(activeTab==='logs')renderLogs();
@@ -209,18 +214,33 @@ for(const [buttonId,textId] of [['copy-overview-url','overview-endpoint'],['copy
     }
   });
 }
-$('endpoint-input').addEventListener('input',()=>{endpointDirty=true;});
+$('edit-endpoint').addEventListener('click',()=>{
+  if(endpointBusy||$('endpoint-editor').open)return;
+  $('endpoint-input').value=endpoint||'';
+  $('endpoint-input').placeholder=location.protocol==='https:'?location.origin+'/mcp':'https://example.com/mcp';
+  renderEndpoint();notice('endpoint-message');$('endpoint-editor').showModal();$('endpoint-input').focus();
+});
+$('cancel-endpoint').addEventListener('click',()=>{if(!endpointBusy&&$('endpoint-editor').open)$('endpoint-editor').close();});
+$('endpoint-editor').addEventListener('cancel',event=>{if(endpointBusy)event.preventDefault();});
+$('endpoint-editor').addEventListener('close',()=>{
+  if(!$('endpoint-editor').open){$('endpoint-form').reset();notice('endpoint-message');}
+});
 $('endpoint-form').addEventListener('submit',async event=>{
   event.preventDefault();if(endpointBusy)return;endpointBusy=true;
-  const current=epoch,submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;
+  const current=epoch,submit=$('save-endpoint'),cancel=$('cancel-endpoint');
+  submit.disabled=true;cancel.disabled=true;notice('endpoint-message');
   try{
     const value=$('endpoint-input').value.trim();
     const result=await api('/api/settings/public-url','PATCH',{publicMcpUrl:value||null});
     if(current!==epoch)return;
-    endpoint=result.publicMcpUrl||null;endpointDirty=false;
-    $('endpoint-input').value=endpoint||'';
-    await refresh();if(current===epoch)notice('message','MCP 对外服务地址已保存',true);
-  }catch(error){if(current===epoch)showError(error);}finally{endpointBusy=false;submit.disabled=false;}
+    // The PATCH response is authoritative. Invalidate any in-flight overview
+    // so its older snapshot cannot undo the just-saved address.
+    refreshSerial++;
+    endpoint=result.publicMcpUrl||null;endpointSource=result.publicMcpUrlSource||'saved';
+    renderEndpoint();$('endpoint-editor').close();
+    notice('message',endpoint?'MCP 服务地址已保存':'已恢复自动识别 MCP 地址',true);
+  }catch(error){if(current===epoch)notice('endpoint-message',error.message);}
+  finally{endpointBusy=false;submit.disabled=false;cancel.disabled=false;}
 });
 $('limit').addEventListener('input',()=>{limitDirty=true;});
 $('limit-form').addEventListener('submit',async event=>{
