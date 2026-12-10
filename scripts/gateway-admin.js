@@ -397,3 +397,10 @@ setInterval(async()=>{
   refreshing=true;
   try{await refresh();}catch(error){showError(error);}finally{refreshing=false;}
 },10000);
+
+// Enable credential inputs only after all event handlers have been installed.
+// Without script execution the form has no named credentials, uses POST,
+// and remains disabled. CSP form-action 'none' is intentional.
+for(const id of ['admin-user','admin-token','toggle-password','login'])$(id).disabled=false;
+notice('login-message');
+document.documentElement.dataset.adminReady='true';

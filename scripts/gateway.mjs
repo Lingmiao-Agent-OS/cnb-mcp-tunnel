@@ -248,8 +248,17 @@ export async function createGateway({
           ready ? 'ready' : slot?.child ? 'starting' : slot?.stopping ? 'blocked' : 'retrying' };
     }));
   }
-  const adminHtml = await fs.readFile(new URL('./gateway-admin.html', import.meta.url));
-  const adminJs = await fs.readFile(new URL('./gateway-admin.js', import.meta.url));
+  const adminTemplate = await fs.readFile(new URL('./gateway-admin.html', import.meta.url),'utf8');
+  // Keep /admin self-contained: some reverse proxies publish exactly /admin,
+  // not /admin/* or /admin.js. The script is a trusted packaged static asset,
+  // never request-derived. Use its exact CSP hash rather than unsafe-inline.
+  const adminJs=(await fs.readFile(new URL('./gateway-admin.js', import.meta.url),'utf8')).replace(/\r\n?/g,'\n');
+  const adminScriptMarker='<!-- GATEWAY_ADMIN_SCRIPT -->';
+  if(adminTemplate.split(adminScriptMarker).length!==2||/<\/?script\b|<!--|\x00/i.test(adminJs))throw new Error('Invalid packaged admin assets');
+  const inlineScript='\n'+adminJs+'\n';
+  const adminScriptHash=createHash('sha256').update(inlineScript,'utf8').digest('base64');
+  const adminHtml=adminTemplate.replace(adminScriptMarker,()=>'<script>'+inlineScript+'</script>');
+  const adminCsp="default-src 'none'; script-src 'sha256-"+adminScriptHash+"'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -257,7 +266,7 @@ export async function createGateway({
       if (req.method === 'GET' && ['/admin', '/admin/', '/admin/admin.js', '/admin.js'].includes(url.pathname)) {
         res.writeHead(200, {
           'Content-Type': !url.pathname.endsWith('.js') ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          'Content-Security-Policy': adminCsp,
           'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
         });
         return res.end(!url.pathname.endsWith('.js') ? adminHtml : adminJs);
