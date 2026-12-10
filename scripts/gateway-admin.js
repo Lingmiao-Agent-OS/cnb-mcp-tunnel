@@ -3,11 +3,15 @@
 const $=id=>document.getElementById(id);
 const tabs=[...document.querySelectorAll('[data-tab]')];
 const labels={ready:'就绪',available:'可接入',starting:'连接中',retrying:'重连中',disabled:'已停用',stopping:'停止中',blocked:'已阻塞'};
-const eventLabels={'administrator password changed':'管理员密码已修改','public MCP URL updated':'MCP 对外服务地址已更新','HTTP session limits updated':'HTTP 会话容量已更新'};
+const eventLabels={'administrator password changed':'管理员密码已修改','public MCP URL updated':'MCP 对外服务地址已更新','HTTP session limits updated':'HTTP 会话容量已更新','HTTP session recovery updated':'HTTP 会话回收策略已更新'};
 let token='',editing=null,connections=[],events=[],endpoint=null,endpointSource='unset',activeTab='overview';
 let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false,sessionDirty=false;
 let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false,endpointBusy=false,sessionBusy=false;
 let confirmation=null,toastTimer=null;
+let recoveryDirty=false,recoveryBusy=false,reclaimBusy=false,sessionSerial=0,sessionOffset=0,sessionPageTotal=0,sessionRows=[],sessionAccountKey='';
+const selectedSessions=new Set(),sessionPageSize=25;
+const sessionFilters=['session-filter-account','session-filter-state','session-filter-created','session-filter-activity','session-sort'];
+const sessionStateLabels={running:'执行中',queued:'排队中',processing:'处理中',initializing:'待初始化',idle:'空闲'};
 const fmt=value=>Number.isFinite(value)?value.toLocaleString('zh-CN'):'—';
 const write=(id,value)=>{$(id).textContent=String(value);};
 function notice(id,message='',ok=false){
@@ -104,6 +108,7 @@ function selectTab(name,{focus=false}={}){
   notice('message');
   if(name==='connections')renderConnections();
   if(name==='logs')renderLogs();
+  if(name==='sessions'&&token)refreshSessions().catch(showError);
 }
 for(const tab of tabs){
   tab.addEventListener('click',()=>selectTab(tab.dataset.tab));
@@ -127,6 +132,7 @@ function clearEditor(){
 }
 function loggedOut(message='',ok=false){
   epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;endpointSource='unset';rowsKey='';logsKey='';limitDirty=false;sessionDirty=false;$('session-limit-form').reset();
+  recoveryDirty=false;$('session-recovery-form').reset();sessionSerial++;sessionOffset=0;sessionPageTotal=0;sessionRows=[];sessionAccountKey='';selectedSessions.clear();$('session-rows').replaceChildren();$('session-filter-account').replaceChildren(new Option('全部账号',''));for(const id of sessionFilters.slice(1))$(id).selectedIndex=0;write('session-reclaim-result','');
   finishConfirmation();
   if($('endpoint-editor').open)$('endpoint-editor').close();
   $('endpoint-form').reset();notice('endpoint-message');
@@ -185,7 +191,7 @@ function renderConnections(){
     const sessionDetail=node('div','session-detail');
     if(c.type==='http'){
       const s=c.sessionStats;
-      sessionDetail.append(node('strong','',fmt(s.total)+' / '+fmt(s.limit)+' 会话'),node('div','','活跃 '+fmt(s.active)+' · 待初始化 '+fmt(s.initializing)),node('div','','过期 '+fmt(s.expired)+' · 容量回收 '+fmt(s.evicted)),node('div',s.rejected>0?'rejected':'','拒绝 '+fmt(s.rejected)));
+      sessionDetail.append(node('strong','',fmt(s.total)+' / '+fmt(s.limit)+' 会话'),node('div','','活跃 '+fmt(s.active)+' · 待初始化 '+fmt(s.initializing)),node('div','','过期 '+fmt(s.expired)+' · 容量回收 '+fmt(s.evicted)+' · 手动 '+fmt(s.manual??0)),node('div',s.rejected>0?'rejected':'','拒绝 '+fmt(s.rejected)));
     }else sessionDetail.textContent='—';
     cell(row,'HTTP 会话',sessionDetail);
     const actions=node('div','row-actions');
@@ -248,14 +254,19 @@ function updateMetrics(data){
   write('overview-active',c.active+' / '+c.limit);write('overview-queued',fmt(c.queued));write('overview-workers',fmt(h.workers));write('overview-sessions',fmt(h.sessions)+' / '+fmt(h.sessionLimit));
   const ratio=c.limit>0?Math.min(100,Math.round(c.active/c.limit*100)):0;
   $('progress-fill').style.width=ratio+'%';$('progress-track').setAttribute('aria-valuenow',String(ratio));
-  write('resource-active',fmt(c.active));write('resource-limit',fmt(c.limit));write('resource-queued',fmt(c.queued));write('resource-http',h.workers+' / '+(h.workerLimit??'—'));write('resource-session-count',fmt(h.sessions)+' / '+fmt(h.sessionLimit));
-  write('gate-state','工具执行 '+c.active+' / '+c.limit+'，排队 '+c.queued+'；HTTP Worker '+h.workers+'，会话 '+h.sessions);
+  write('resource-active',fmt(c.active));write('resource-limit',fmt(c.limit));write('resource-queued',fmt(c.queued));write('resource-http',h.workers+' / '+(h.workerLimit??'—'));
+  write('gate-state','工具执行 '+c.active+' / '+c.limit+'，排队 '+c.queued+ '；HTTP Worker '+h.workers);
   if(!limitDirty&&document.activeElement!==$('limit'))$('limit').value=c.limit;
   write('session-total',fmt(h.sessions)+' / '+fmt(h.sessionLimit));
-  write('session-active',fmt(h.activeSessions)+' / '+fmt(h.initializingSessions));
-  write('session-reclaimed',fmt(h.expiredSessions)+' / '+fmt(h.evictedSessions));
+  write('session-active',fmt(h.activeSessions));
+  write('session-idle',fmt(h.idleSessions));
+  write('session-initializing',fmt(h.waitingInitializationSessions));
+  write('session-reclaimed',fmt(h.expiredSessions+h.evictedSessions+h.manualReclaimedSessions));
   write('session-rejected',fmt(h.rejectedSessions));
-  write('session-policy','已初始化空闲 '+fmt(h.sessionIdleSeconds/60)+' 分钟过期；未初始化 '+fmt(h.initializationTimeoutSeconds)+' 秒过期，新握手保护 '+fmt(h.handshakeGraceSeconds)+' 秒。容量紧张时优先过期、再最长空闲回收；正在处理或排队的会话不回收。');
+  const p=h.sessionRecovery;
+  write('session-policy','定时回收：'+(p.autoEnabled?'开启，每 '+fmt(p.sweepIntervalSeconds)+' 秒巡检':'关闭')+'；空闲 '+fmt(p.idleSeconds/60)+' 分钟过期；初始化 '+fmt(p.initializationSeconds)+' 秒；新握手保护 '+fmt(h.handshakeGraceSeconds)+' 秒。');
+  write('session-counter-detail','过期回收 '+fmt(h.expiredSessions)+' · 容量回收 '+fmt(h.evictedSessions)+' · 手动回收 '+fmt(h.manualReclaimedSessions)+' · 本次进程启动后累计，重启清零。');
+  if(!recoveryDirty&&!recoveryBusy)fillRecovery(p);
   if(!sessionDirty&&!['session-account-limit','session-global-limit'].includes(document.activeElement?.id)){
     $('session-account-limit').value=h.accountSessionLimit;
     $('session-global-limit').value=h.sessionLimit;
@@ -273,8 +284,9 @@ async function refresh(){
   const current=epoch,serial=++refreshSerial;
   const data=await api('/api/overview');
   if(current!==epoch||serial!==refreshSerial||!token)return;
-  connections=data.connections.map(c=>({...c,sessionStats:c.type==='http'?{total:0,active:0,initializing:0,expired:0,evicted:0,rejected:0,...(data.http.accountSessions?.[c.id]||{}),limit:data.http.accountSessionLimit}:null}));events=data.logs;endpoint=data.publicMcpUrl||null;endpointSource=data.publicMcpUrlSource||'unset';
-  updateMetrics(data);
+  connections=data.connections.map(c=>({...c,sessionStats:c.type==='http'?{total:0,active:0,initializing:0,expired:0,evicted:0,manual:0,rejected:0,...(data.http.accountSessions?.[c.id]||{}),limit:data.http.accountSessionLimit}:null}));events=data.logs;endpoint=data.publicMcpUrl||null;endpointSource=data.publicMcpUrlSource||'unset';
+  updateMetrics(data);syncSessionAccounts();
+  if(activeTab==='sessions')await refreshSessions();
   if(activeTab==='connections')renderConnections();
   if(activeTab==='logs')renderLogs();
 }
@@ -359,6 +371,123 @@ $('session-limit-form').addEventListener('submit',async event=>{
     notice('message','会话容量已保存，无需重启',true);await refresh();
   }catch(error){if(current===epoch)showError(error);}finally{sessionBusy=false;submit.disabled=false;}
 });
+function fillRecovery(p){
+  $('session-auto-enabled').checked=p.autoEnabled;
+  $('session-idle-minutes').value=p.idleSeconds/60;
+  $('session-init-seconds').value=p.initializationSeconds;
+  $('session-sweep-seconds').value=p.sweepIntervalSeconds;
+  $('session-sweep-seconds').disabled=!p.autoEnabled;
+}
+for(const id of ['session-auto-enabled','session-idle-minutes','session-init-seconds','session-sweep-seconds']){
+  $(id).addEventListener('input',()=>{recoveryDirty=true;$('session-sweep-seconds').disabled=!$('session-auto-enabled').checked;});
+}
+$('session-recovery-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(recoveryBusy||!checkForm(event.currentTarget,'message'))return;
+  const value={autoEnabled:$('session-auto-enabled').checked,idleSeconds:Math.round(Number($('session-idle-minutes').value)*60),initializationSeconds:Number($('session-init-seconds').value),sweepIntervalSeconds:Number($('session-sweep-seconds').value)};
+  recoveryBusy=true;const current=epoch,submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;
+  try{
+    const saved=await api('/api/settings/session-recovery','PATCH',value);
+    if(current!==epoch)return;
+    recoveryDirty=false;fillRecovery(saved);notice('message','回收策略已保存，无需重启',true);await refresh();
+  }catch(error){if(current===epoch)showError(error);}finally{recoveryBusy=false;submit.disabled=false;}
+});
+function syncSessionAccounts(){
+  const items=connections.filter(c=>c.type==='http').map(c=>({id:c.id,name:c.name}));
+  const key=JSON.stringify(items);
+  if(key===sessionAccountKey)return;
+  sessionAccountKey=key;const select=$('session-filter-account'),previous=select.value;
+  select.replaceChildren(new Option('全部账号',''),...items.map(c=>new Option(c.name,c.id)));
+  if(items.some(c=>c.id===previous))select.value=previous;
+  else if(previous){sessionOffset=0;selectedSessions.clear();}
+  updateSessionSelection();
+}
+function updateSessionSelection(){
+  const selectable=sessionRows.filter(s=>s.reclaimable),allSelected=selectable.length>0&&selectable.every(s=>selectedSessions.has(s.id));
+  write('session-selected-count','已选 '+fmt(selectedSessions.size)+' 条（仅当前页）');
+  write('session-select-page',allSelected?'取消本页选择':'选择本页');
+  $('session-select-page').disabled=reclaimBusy||!selectable.length;
+  $('session-reclaim-selected').disabled=reclaimBusy||!selectedSessions.size;
+  $('session-reclaim-account').disabled=reclaimBusy||!$('session-filter-account').value;
+  $('session-reclaim-all').disabled=reclaimBusy;
+  for(const item of $('session-rows').querySelectorAll('input[data-session-handle]')){
+    const s=sessionRows.find(x=>x.id===item.dataset.sessionHandle);
+    item.checked=selectedSessions.has(item.dataset.sessionHandle);item.disabled=reclaimBusy||!s?.reclaimable;
+  }
+  for(const item of $('session-rows').querySelectorAll('button[data-session-handle]'))item.disabled=reclaimBusy;
+}
+function sessionTime(value){return new Date(value).toLocaleString('zh-CN',{hour12:false});}
+function sessionDuration(s){
+  if(s===null)return '—';
+  return s<60?s+' 秒':s<3600?Math.floor(s/60)+' 分钟 '+s%60+' 秒':Math.floor(s/3600)+' 小时 '+Math.floor(s%3600/60)+' 分钟';
+}
+function renderSessionRows(){
+  const names=new Map(connections.map(c=>[c.id,c.name])),fragment=document.createDocumentFragment();
+  const visible=new Set(sessionRows.filter(s=>s.reclaimable).map(s=>s.id));
+  for(const id of selectedSessions)if(!visible.has(id))selectedSessions.delete(id);
+  for(const s of sessionRows){
+    const row=node('tr');row.dataset.sessionHandle=s.id;
+    const check=node('input');check.type='checkbox';check.dataset.sessionHandle=s.id;check.setAttribute('aria-label','选择会话 '+s.shortId);
+    check.addEventListener('change',()=>{if(check.checked)selectedSessions.add(s.id);else selectedSessions.delete(s.id);updateSessionSelection();});
+    cell(row,'选择',check);
+    const detail=node('div','session-row-detail');detail.append(node('strong','',names.get(s.accountId)||'未知接入'),node('div','',s.shortId+' · '+s.authType));cell(row,'名称',detail);
+    const status=node('div','session-state');status.append(node('span','pill '+(s.inFlight?'good':s.status==='initializing'?'bad':'muted'),sessionStateLabels[s.status]||s.status));
+    if(s.inFlight)status.append(node('small','',fmt(s.inFlight)+' 个处理中请求'));
+    else if(s.expired)status.append(node('small','','已超时'));
+    cell(row,'状态',status);
+    const times=node('div','session-row-detail');times.append(node('div','','创建 '+sessionTime(s.createdAt)),node('div','','活动 '+sessionTime(s.lastActivityAt)),node('div','','空闲 '+sessionDuration(s.idleSeconds)));cell(row,'时间',times);
+    if(s.reclaimable){
+      const b=button('回收',()=>reclaimSessions({scope:'selected',ids:[s.id]},(names.get(s.accountId)||'接入')+' / '+s.shortId),{danger:true});
+      b.dataset.sessionHandle=s.id;cell(row,'操作',b);
+    }else cell(row,'操作',node('span','muted','受保护'));
+    fragment.append(row);
+  }
+  $('session-rows').replaceChildren(fragment);
+  $('sessions-table').hidden=!sessionRows.length;$('sessions-empty').hidden=!!sessionRows.length;
+  write('session-page-info',sessionPageTotal?'显示 '+fmt(sessionOffset+1)+'–'+fmt(sessionOffset+sessionRows.length)+' / '+fmt(sessionPageTotal)+' 条':'共 0 条');
+  $('session-prev').disabled=sessionOffset===0;
+  $('session-next').disabled=sessionOffset+sessionPageSize>=sessionPageTotal;
+  updateSessionSelection();
+}
+async function refreshSessions(){
+  const current=epoch,serial=++sessionSerial;
+  const params=new URLSearchParams({accountId:$('session-filter-account').value,status:$('session-filter-state').value,createdWithin:$('session-filter-created').value,activityWithin:$('session-filter-activity').value,sort:$('session-sort').value,offset:String(sessionOffset),limit:String(sessionPageSize)});
+  const result=await api('/api/sessions?'+params);
+  if(current!==epoch||serial!==sessionSerial||activeTab!=='sessions'||!token)return;
+  if(!result.rows.length&&result.total&&sessionOffset>=result.total){sessionOffset=Math.floor((result.total-1)/sessionPageSize)*sessionPageSize;return refreshSessions();}
+  sessionRows=result.rows;sessionPageTotal=result.total;renderSessionRows();
+}
+for(const id of sessionFilters)$(id).addEventListener('change',()=>{
+  sessionOffset=0;selectedSessions.clear();sessionRows=[];renderSessionRows();refreshSessions().catch(showError);
+});
+for(const [id,step] of [['session-prev',-1],['session-next',1]])$(id).addEventListener('click',()=>{
+  sessionOffset=Math.max(0,sessionOffset+step*sessionPageSize);selectedSessions.clear();refreshSessions().catch(showError);
+});
+$('refresh-sessions').addEventListener('click',()=>refresh().catch(showError));
+$('session-select-page').addEventListener('click',()=>{
+  const candidates=sessionRows.filter(s=>s.reclaimable);
+  if(candidates.every(s=>selectedSessions.has(s.id)))selectedSessions.clear();
+  else for(const s of candidates)selectedSessions.add(s.id);
+  updateSessionSelection();
+});
+async function reclaimSessions(query,target){
+  if(reclaimBusy||!token)return;
+  reclaimBusy=true;const current=epoch;updateSessionSelection();
+  try{
+    const p=await api('/api/sessions/reclaim/preview','POST',query);
+    if(current!==epoch)return;
+    if(!p.eligible){notice('message','没有可回收的会话；受保护 '+fmt(p.protectedCount)+' 条，已消失 '+fmt(p.missing)+' 条。');return;}
+    const result=await confirmOperation({title:'回收会话',description:'预计回收 '+fmt(p.eligible)+' 条，受保护 '+fmt(p.protectedCount)+' 条，已消失 '+fmt(p.missing)+' 条。仅处理本次预览中的空闲会话，新活动、执行及排队中的会话会跳过；不会取消构建或删除 Git 工作区。',target,label:'确认回收',execute:()=>api('/api/sessions/reclaim','POST',{previewId:p.previewId})});
+    if(current!==epoch||!result)return;
+    const r=result.result,skipped=r.previewCount-r.reclaimed;
+    const summary='已回收 '+fmt(r.reclaimed)+' 条，跳过 '+fmt(skipped)+' 条（处理中 '+fmt(r.skippedBusy)+'、新活动 '+fmt(r.skippedChanged)+'、已消失 '+fmt(r.skippedMissing)+'、其他保护 '+fmt(r.skippedProtected)+'）。';
+    write('session-reclaim-result',summary);notice('message',summary,true);selectedSessions.clear();await refresh();
+  }catch(error){if(current===epoch)showError(error);}finally{reclaimBusy=false;updateSessionSelection();}
+}
+$('session-reclaim-selected').addEventListener('click',()=>reclaimSessions({scope:'selected',ids:[...selectedSessions]},'本页所选 '+selectedSessions.size+' 条'));
+$('session-reclaim-account').addEventListener('click',()=>{
+  const accountId=$('session-filter-account').value;if(accountId)void reclaimSessions({scope:'account',accountId},connections.find(c=>c.id===accountId)?.name||'当前账号');
+});
+$('session-reclaim-all').addEventListener('click',()=>reclaimSessions({scope:'all'},'全部 HTTP 接入（不受当前筛选限制）'));
 $('password-form').addEventListener('submit',async event=>{
   event.preventDefault();if(passwordBusy||!checkForm(event.currentTarget,'message'))return;
   const currentPassword=$('current-password').value,newPassword=$('new-password').value;
