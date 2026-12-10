@@ -67,6 +67,7 @@ function query(client,redirect=stable,resource=issuer,extra={}){
 async function begin(client,redirect=stable,resource=issuer,extra={}){
   const q=query(client,redirect,resource,extra),r=await request('/oauth/authorize?'+new URLSearchParams(q.p));
   assert.equal(r.status,200,await r.clone().text());
+  assert.equal(r.headers.get('referrer-policy'),'strict-origin');
   const html=await r.text(),flow=/name="flow" value="([^"]+)"/.exec(html)?.[1],cookie=r.headers.get('set-cookie');
   assert(flow&&cookie&&/HttpOnly/.test(cookie)&&/Secure/.test(cookie)&&/SameSite=Lax/.test(cookie));
   assert(html.includes('MCP 访问密钥')&&!html.includes('fixture-alpha')&&!html.includes('fixture-beta'));
@@ -136,6 +137,10 @@ try{
   const canceled=await begin(c);
   assert.equal((await form('/oauth/authorize',{flow:canceled.flow,decision:'allow',access_key:a.accessToken},{Origin:issuer})).status,403);
   assert.equal((await submit(canceled,a.accessToken,'allow',{Origin:'https://evil.example'})).status,403);
+  const nullOrigin=await submit(canceled,a.accessToken,'allow',{Origin:'null'});
+  assert.equal(nullOrigin.status,403);assert.equal((await nullOrigin.json()).reason,'origin_mismatch');
+  const missingCookie=await form('/oauth/authorize',{flow:canceled.flow,decision:'allow',access_key:a.accessToken},{Origin:issuer});
+  assert.equal(missingCookie.status,403);assert.equal((await missingCookie.json()).reason,'missing_flow_cookie');
   assert.equal(returned(await submit(canceled,'','deny'),canceled,'error'),'access_denied');
   assert.equal((await submit(canceled,a.accessToken)).status,403);
   const f=await begin(c);

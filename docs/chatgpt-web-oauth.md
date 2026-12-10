@@ -56,3 +56,7 @@ scripts/test-compose-gateway.sh：实际 Nginx HTTPS + 测试 CA，通过 DCR、
 ## OAuth 默认启用与 404 定位
 
 官方镜像本身带有 Agent-OS 可信域名默认值。旧 Compose 没有新增域名变量时，普通镜像升级即可启用 OAuth；无需管理员操作或修改 Compose。若部署显式把 GATEWAY_DEFAULT_PUBLIC_MCP_URL 设为空（纯本地模式）或指向其他域名，仍尊重该配置。其他安装应覆盖为自己的可信域名，或构建时设置 GATEWAY_IMAGE_PUBLIC_MCP_URL。保留原 .env.gateway、项目名、数据卷和主密钥。反向代理须将 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/mcp`、`/.well-known/oauth-authorization-server` 精确转发到网关 8082，优先于通用隐藏文件拒绝规则；同时保留 `/`、`/mcp` 和 `/oauth/*` 的既有转发。先 nginx -t 再重载。无需开放管理 API 到公网。容器内 `curl -i http://127.0.0.1:8082/.well-known/oauth-authorization-server` 与公网同路径应均返回 200 JSON，无需密钥。若公网与本地不同，先检查反代、WAF、旧镜像及缓存，不要手填 OAuth 客户端密钥来绕过发现失败。
+
+## 授权表单 invalid_request 排查
+
+旧授权页的 `Referrer-Policy: no-referrer` 会使真实浏览器原生 POST 发出 `Origin: null`，与服务端 issuer 校验冲突。授权页面（包括错误密钥后重试）使用 `strict-origin`，保留 HTTPS 来源而不把授权查询参数放入 Referer；回调 303、JSON 和失败页面继续使用 `no-referrer`。不放宽 Origin、Secure/HttpOnly Cookie、CSRF、PKCE 或回调校验。代理不要覆盖授权页面的 Referrer-Policy 为 no-referrer，不要改写 Origin 或丢弃 Cookie/Set-Cookie。浏览器错误页区分 origin_mismatch、invalid_flow、missing_flow_cookie 和 invalid_form，不展示敏感输入。升级后从 ChatGPT 重新开始授权，不直接刷新旧 POST 地址。CI 新增真实 Chromium + 隔离 HTTPS 代理 + 合成凭据，复现旧头失败并验证新头、错误密钥重试、授权码交换、MCP 工具调用及缺失 Cookie 拒绝。回调在测试代理中验证并截留，不访问真实 ChatGPT 或 CNB。
