@@ -17,7 +17,17 @@ try{
   gateway.server.listen(0,'127.0.0.1');await once(gateway.server,'listening');
   browser=await chromium.launch({headless:true});
   page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const errors=[],nativeDialogs=[];page.on('pageerror',e=>errors.push(e.message));
+  page.on('dialog',dialog=>{nativeDialogs.push(dialog.type());void dialog.dismiss();});
+  await page.addInitScript(()=>{
+    window.__nativeInvalidCount=0;
+    document.addEventListener('invalid',()=>window.__nativeInvalidCount++,true);
+  });
+  const writes=[];
+  page.on('request',request=>{
+    const path=new URL(request.url()).pathname;
+    if(/\/api\/connections\/[^/]+(?:\/rotate-access)?$/.test(path)&&['PATCH','POST'].includes(request.method()))writes.push({path,method:request.method()});
+  });
   const snap=name=>page.screenshot({path:join(output,name+'.png'),fullPage:true,animations:'disabled'});
   async function noOverflow(){
     const result=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:document.documentElement.clientWidth}));
@@ -42,6 +52,9 @@ try{
   await page.setViewportSize({width:390,height:844});await centered();await snap('02-login-mobile');
   await page.setViewportSize({width:320,height:640});await centered();
   await page.setViewportSize({width:1440,height:900});
+  await page.locator('#login').click();
+  await page.waitForFunction(()=>document.querySelector('#login-message').textContent.includes('密码'));
+  assert.equal(await page.locator('#admin-token').getAttribute('aria-invalid'),'true');
   await page.locator('#admin-token').fill('wrong-password-for-test');
   await page.locator('#login').click();await page.waitForFunction(()=>document.querySelector('#login-message').textContent.length>0);
   assert(await page.locator('#dashboard').isHidden());assert(await page.locator('#login-message').isVisible());
@@ -91,6 +104,7 @@ try{
   assert.equal(await page.locator('#overview-endpoint').textContent(),'https://cnb-mcp.example.test/mcp');
   await page.locator('#copy-overview-url').click();
   await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('MCP 地址'));
+  assert(await page.locator('#toast').isVisible());await page.locator('#dismiss-toast').click();assert(await page.locator('#toast').isHidden());
   await page.locator('#tab-overview').focus();await page.keyboard.press('ArrowRight');
   assert(await page.locator('#panel-connections').isVisible());assert.equal(await page.locator('[role=tabpanel]:visible').count(),1);
   async function addHttp(name){
@@ -107,6 +121,50 @@ try{
     await page.getByRole('row').filter({hasText:name}).waitFor();
   }
   await addHttp('CloudCLI 测试接入');await addHttp('Agent OS 测试接入');
+  // All dangerous operations use the same custom confirmation component.
+  const cloud=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'});
+  const rotate=cloud.getByRole('button',{name:'重签访问令牌',exact:true});
+  let count=writes.length;
+  await rotate.click();await page.locator('#confirm-dialog').waitFor({state:'visible'});
+  assert.equal(await page.locator('#confirm-title').textContent(),'重签访问令牌');
+  assert.equal(await page.locator('#confirm-target').textContent(),'CloudCLI 测试接入');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'confirm-cancel');
+  assert.equal(writes.length,count,'opening confirm must not mutate');
+  await snap('16-rotate-confirm-desktop');
+  await page.locator('#confirm-cancel').click();await page.locator('#confirm-dialog').waitFor({state:'hidden'});
+  assert.equal(writes.length,count,'cancel must not rotate');
+  await rotate.click();await page.keyboard.press('Escape');await page.locator('#confirm-dialog').waitFor({state:'hidden'});
+  assert.equal(writes.length,count,'escape must not rotate');
+  // Simulate an uncertain transport failure; no automatic retry.
+  const rotateRoute='**/api/connections/*/rotate-access';
+  await page.route(rotateRoute,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'测试：服务暂不可用'})}));
+  await rotate.click();await page.locator('#confirm-submit').click();
+  await page.waitForFunction(()=>document.querySelector('#confirm-message').textContent.includes('服务暂不可用'));
+  assert(await page.locator('#confirm-dialog').isVisible());assert(await page.locator('#confirm-submit').isDisabled());
+  assert.equal(writes.length,count+1);
+  await snap('17-confirm-error-desktop');await page.locator('#confirm-cancel').click();await page.unroute(rotateRoute);
+  // Hold a real request before forwarding to check pending duplicate protection.
+  let release;const blocked=new Promise(resolve=>{release=resolve;});
+  await page.route(rotateRoute,async route=>{await blocked;await route.continue();});
+  count=writes.length;
+  try{
+    await rotate.click();await page.locator('#confirm-submit').click();
+    await page.waitForFunction(()=>document.querySelector('#confirm-submit').disabled&&document.querySelector('#confirm-cancel').disabled);
+    await page.keyboard.press('Escape');assert(await page.locator('#confirm-dialog').isVisible());
+    assert.equal(await page.locator('#confirm-submit').textContent(),'处理中…');
+    await snap('18-confirm-pending-desktop');
+  }finally{release();}
+  await page.locator('#issued').waitFor({state:'visible'});
+  await page.unroute(rotateRoute);
+  assert(await page.locator('#confirm-dialog').isHidden());
+  assert.equal((await page.locator('#issued-token').inputValue()).length,43);
+  assert.equal(writes.length,count+1,'confirmation must send exactly one mutation');
+  await page.locator('#hide-issued').click();assert.equal(await page.locator('#issued-token').inputValue(),'');
+  // A missing field is handled by our inline feedback, never an HTML bubble.
+  await page.locator('#new').click();await page.locator('#save-entry').click();
+  await page.waitForFunction(()=>document.querySelector('#editor-message').textContent.includes('接入名称'));
+  assert.equal(await page.locator('#name').getAttribute('aria-invalid'),'true');
+  await page.locator('#cancel').click();
   await page.locator('#new').click();await page.locator('#type').selectOption('tunnel');
   await page.locator('#name').fill('开发组测试 Tunnel');await page.locator('#tunnel-id').fill('tunnel_fixture_alpha');
   await page.locator('#runtime').fill('synthetic-runtime');await page.locator('#cnb').fill('synthetic-cnb-tunnel');
@@ -137,9 +195,17 @@ try{
   await page.locator('#new').click();await noOverflow();await snap('12-new-http-mobile');await page.locator('#cancel').click();
   await page.setViewportSize({width:320,height:640});await noOverflow();
   await page.setViewportSize({width:390,height:844});
-  page.once('dialog',dialog=>dialog.accept());
-  await page.getByRole('row').filter({hasText:'CloudCLI 测试接入'}).getByRole('button',{name:'停用',exact:true}).click();
+  count=writes.length;
+  await cloud.getByRole('button',{name:'停用',exact:true}).click();
+  assert.equal(await page.locator('#confirm-title').textContent(),'停用接入');
+  await noOverflow();await snap('19-disable-confirm-mobile');
+  await page.locator('#confirm-cancel').click();assert.equal(writes.length,count);
+  await cloud.getByRole('button',{name:'停用',exact:true}).click();
+  await page.locator('#confirm-submit').click();
   await page.waitForFunction(()=>[...document.querySelectorAll('#connections tr')].some(row=>row.textContent.includes('CloudCLI')&&row.textContent.includes('已停用')));
+  assert.equal(writes.length,count+1);
+  assert(await page.locator('#toast').isVisible());
+  await snap('20-success-toast-mobile');
   await page.locator('#connection-status').selectOption('disabled');assert.equal(await page.locator('#connections tr').count(),1);
   await page.locator('#connection-status').selectOption('');
   await tab('settings');await noOverflow();await snap('13-settings-mobile');
@@ -149,8 +215,8 @@ try{
   await centered();await page.locator('#admin-token').fill(newPassword);await page.locator('#login').click();
   await page.locator('#dashboard').waitFor({state:'visible'});assert(await page.locator('#panel-overview').isVisible());
   await page.locator('#logout').click();await page.locator('#auth').waitFor({state:'visible'});
-  assert.deepEqual(errors,[]);
-  console.log('PASS: centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, compact home endpoint editor/save/cancel/clear, no endpoint card under resources, fallback/copy, 32 default and 48 configured concurrency, resource settings, password change and logout');
+  assert.deepEqual(errors,[]);assert.deepEqual(nativeDialogs,[],'browser-native dialog must never open');assert.equal(await page.evaluate(()=>window.__nativeInvalidCount),0,'no native validation event');
+  console.log('PASS: centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, compact home endpoint editor/save/cancel/clear, no endpoint card under resources, fallback/copy, 32 default and 48 configured concurrency, custom confirmation cancel/error/pending/rotation/disable, toast, zero native dialogs/validation bubbles, resource settings, password change and logout');
 }catch(error){
   if(page)await page.screenshot({path:join(output,'failure.png'),fullPage:true}).catch(()=>{});
   throw error;
