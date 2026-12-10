@@ -40,7 +40,18 @@ server {
         client_max_body_size 2m;
         proxy_pass http://127.0.0.1:8082;
     }
-    location ~ ^/\.well-known/(oauth-protected-resource(/mcp)?|oauth-authorization-server)$ {
+    # Exact locations deliberately outrank generic regex dotfile blocks.
+    location = /.well-known/oauth-protected-resource {
+        limit_req zone=cnb_oauth_rate burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8082;
+    }
+    location = /.well-known/oauth-protected-resource/mcp {
+        limit_req zone=cnb_oauth_rate burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8082;
+    }
+    location = /.well-known/oauth-authorization-server {
         limit_req zone=cnb_oauth_rate burst=20 nodelay;
         limit_req_status 429;
         proxy_pass http://127.0.0.1:8082;

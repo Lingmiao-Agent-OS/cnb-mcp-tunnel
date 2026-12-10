@@ -12,7 +12,7 @@ const adminPassword='settings-fixture-'+ 'x'.repeat(40);
 let gateway,origin,adminToken,gate;
 const admin=(path,method='GET',body,token=adminToken)=>fetch(origin+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body!==undefined?{'Content-Type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
 async function start(options={}){
-  gateway=await createGateway({root,keyHex:'ab'.repeat(32),adminPassword,publicUrl:null,...options});
+  gateway=await createGateway({root,keyHex:'ab'.repeat(32),adminPassword,publicUrl:null,defaultPublicUrl:null,...options});
   gateway.server.listen(0,'127.0.0.1');await once(gateway.server,'listening');
   origin='http://127.0.0.1:'+gateway.server.address().port;adminToken=await loginAdmin(origin,adminPassword);
 }
@@ -29,6 +29,8 @@ try{
     await start();
     let value=await overview();assert.equal(value.concurrency.limit,32);assert.equal(value.http.workerLimit,64);assert.equal(value.publicMcpUrl,null);assert.equal(value.publicMcpUrlSource,'unset');
     assert(Object.hasOwn(value,'resources'));
+    const unconfigured=await fetch(origin+'/.well-known/oauth-authorization-server');
+    assert.equal(unconfigured.status,503);assert.equal((await unconfigured.json()).error,'oauth_not_configured');
     const added=await admin('/api/connections','POST',{type:'http',name:'settings test',cnbToken:'fixture',enabled:true});assert.equal(added.status,201);const identity=await added.json();
     assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:'https://evil.example/mcp'},identity.accessToken)).status,401);
     assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:'https://evil.example/mcp'},'')).status,401);
@@ -42,7 +44,25 @@ try{
     value=await overview();assert.equal(value.publicMcpUrl,'https://team.example.test');assert.equal(value.concurrency.limit,48);assert.equal(value.http.workerLimit,96);assert.equal(value.connections[0].id,identity.id);
     assert.equal((await update({publicMcpUrl:null})).status,200);
     await stop();await start({publicUrl:'https://old.example.test/mcp'});
-    value=await overview();assert.equal(value.publicMcpUrl,null);assert.equal(value.publicMcpUrlSource,'saved');assert.equal(value.concurrency.limit,48);
+    value=await overview();assert.equal(value.publicMcpUrl,'https://old.example.test');assert.equal(value.publicMcpUrlSource,'environment');assert.equal(value.concurrency.limit,48);
+    // A persisted null from the old release must not disable OAuth on upgrade.
+    await stop();
+    await fs.writeFile(join(root,'public-mcp-url.json'),JSON.stringify({publicMcpUrl:null}));
+    await start({defaultPublicUrl:'https://deployment.example.test'});
+    value=await overview();assert.equal(value.publicMcpUrl,'https://deployment.example.test');assert.equal(value.publicMcpUrlSource,'deployment');
+    const md=await fetch(origin+'/.well-known/oauth-authorization-server',{headers:{'X-Forwarded-Host':'evil.example','X-Forwarded-Proto':'https'}});
+    assert.equal(md.status,200);const metadata=await md.json();
+    assert.equal(metadata.issuer,'https://deployment.example.test');
+    assert.equal(metadata.registration_endpoint,'https://deployment.example.test/oauth/register');
+    assert.equal(metadata.client_id_metadata_document_supported,true);
+    const resource=await fetch(origin+'/.well-known/oauth-protected-resource');assert.equal(resource.status,200);
+    assert.equal((await resource.json()).resource,'https://deployment.example.test');
+    assert.equal((await fetch(origin+'/')).status,401);
+    assert.match((await fetch(origin+'/')).headers.get('www-authenticate'),/resource_metadata="https:\/\/deployment\.example\.test\//);
+    assert.equal((await update({publicMcpUrl:'https://custom.example.test'})).status,200);
+    assert.equal((await overview()).publicMcpUrl,'https://custom.example.test');
+    assert.equal((await update({publicMcpUrl:null})).status,200);
+    value=await overview();assert.equal(value.publicMcpUrl,'https://deployment.example.test');assert.equal(value.publicMcpUrlSource,'deployment');
     await stop();
     await fs.writeFile(join(root,'concurrency.json'),'{"limit":8}');
     await start();assert.equal((await overview()).concurrency.limit,8,'do not silently overwrite saved concurrency');await stop();
