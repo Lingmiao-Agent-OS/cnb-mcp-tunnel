@@ -16,7 +16,15 @@ services:
     ports:
       - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PUBLISH_PORT:-8082}:8082"
     cpus: "${GATEWAY_CPUS:-4}"
-    mem_limit: "${GATEWAY_MEMORY_LIMIT:-2g}"
+    mem_limit: "${GATEWAY_MEMORY_LIMIT:-4g}"
+    # Total RAM + swap equals RAM limit: no extra swap allowance.
+    memswap_limit: "${GATEWAY_MEMORY_LIMIT:-4g}"
+    pids_limit: "${GATEWAY_PIDS_LIMIT:-2048}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     security_opt:
       - no-new-privileges:true
     cap_drop:

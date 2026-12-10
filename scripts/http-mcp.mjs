@@ -94,7 +94,7 @@ export function createHttpMcp({
   envFor, authorize,
   launch = env => spawn('/usr/local/bin/cnb-mcp.sh', [], { env, detached:true, stdio:['pipe','pipe','ignore'] }),
   idleMs = 10 * 60 * 1000, sessionMs = 30 * 60 * 1000, timeoutMs = 180000,
-  maxWorkers = 32, maxSessions = 256, maxPending = 16,
+  maxWorkers = 64, maxSessions = 256, maxPending = 16,
 } = {}) {
   const accounts = new Map(), sessions = new Map();
   let closing = false;
@@ -172,7 +172,7 @@ export function createHttpMcp({
     try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw problem(400,'Invalid JSON');}
   }
   return {
-    stats:()=>({workers:[...accounts.values()].filter(s=>s.worker&&!s.worker.dead).length,sessions:sessions.size}),
+    stats:()=>({workers:[...accounts.values()].filter(s=>s.worker&&!s.worker.dead).length,workerLimit:maxWorkers,sessions:sessions.size}),
     invalidate,
     async handle(req,res) {
       try {

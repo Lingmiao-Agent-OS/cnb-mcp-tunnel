@@ -13,7 +13,7 @@ const adminToken='browser-fixture-'+'a'.repeat(32);
 let browser,gateway,page;
 try{
   await fs.mkdir(output,{recursive:true});
-  gateway=await createGateway({root,keyHex:'45'.repeat(32),adminToken,publicUrl:'https://cnb-mcp.example.test/mcp',launch:env=>spawn(process.execPath,['-e',"require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.env.HEALTH_LISTEN_ADDR.split(':')[1]),'127.0.0.1')"],{env,detached:true,stdio:'ignore'})});
+  gateway=await createGateway({root,keyHex:'45'.repeat(32),adminToken,publicUrl:null,launch:env=>spawn(process.execPath,['-e',"require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.env.HEALTH_LISTEN_ADDR.split(':')[1]),'127.0.0.1')"],{env,detached:true,stdio:'ignore'})});
   gateway.server.listen(0,'127.0.0.1');await once(gateway.server,'listening');
   browser=await chromium.launch({headless:true});
   page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
@@ -50,7 +50,22 @@ try{
   await page.locator('#toggle-password').click();assert.equal(await page.locator('#admin-token').getAttribute('type'),'password');
   await page.locator('#admin-token').press('Enter');await page.locator('#dashboard').waitFor({state:'visible'});
   assert(await page.locator('#auth').isHidden());assert(await page.locator('#panel-overview').isVisible());
+  const fallback=new URL(page.url()).origin+'/mcp';
+  assert.equal(await page.locator('#overview-endpoint').textContent(),fallback);
+  assert((await page.locator('#overview-endpoint-state').textContent()).includes('参考'));
+  assert.equal(await page.locator('#overview-active').textContent(),'0 / 32');
   await snap('03-overview-empty');
+  await tab('resources');assert.equal(await page.locator('#limit').inputValue(),'32');
+  await page.locator('#endpoint-input').fill('http://not-https.example.test/mcp');
+  await page.locator('#endpoint-form button[type=submit]').click();
+  await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('HTTPS'));
+  await page.locator('#endpoint-input').fill('https://cnb-mcp.example.test/mcp');
+  await page.locator('#endpoint-form button[type=submit]').click();
+  await page.waitForFunction(()=>document.querySelector('#overview-endpoint').textContent==='https://cnb-mcp.example.test/mcp');
+  assert((await page.locator('#endpoint-source').textContent()).includes('后台保存'));
+  await tab('overview');assert.equal(await page.locator('#overview-endpoint').textContent(),'https://cnb-mcp.example.test/mcp');
+  await page.locator('#copy-overview-url').click();
+  await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('MCP 地址'));
   await page.locator('#tab-overview').focus();await page.keyboard.press('ArrowRight');
   assert(await page.locator('#panel-connections').isVisible());assert.equal(await page.locator('[role=tabpanel]:visible').count(),1);
   async function addHttp(name){
@@ -85,8 +100,8 @@ try{
   assert.equal(await page.locator('#connections tr').count(),3);await snap('05-connections-desktop');
   await page.locator('#new').click();await snap('06-new-http-dialog');await page.keyboard.press('Escape');assert(await page.locator('#editor').isHidden());
   await tab('overview');await snap('04-overview-desktop');
-  await tab('resources');await page.locator('#limit').fill('3');await page.locator('#limit-form button').click();
-  await page.waitForFunction(()=>document.querySelector('#gate-state').textContent.includes('/ 3'));await snap('07-resources-desktop');
+  await tab('resources');await page.locator('#limit').fill('48');await page.locator('#limit-form button').click();
+  await page.waitForFunction(()=>document.querySelector('#gate-state').textContent.includes('/ 48'));await snap('07-resources-desktop');assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
   await tab('logs');assert((await page.locator('#logs .log-entry').count())>0);await snap('08-logs-desktop');
   await page.locator('#log-search').fill('no-match');assert(await page.locator('#logs .empty').isVisible());await page.locator('#log-search').fill('');
   await tab('settings');await snap('09-settings-desktop');
@@ -109,7 +124,7 @@ try{
   await page.locator('#dashboard').waitFor({state:'visible'});assert(await page.locator('#panel-overview').isVisible());
   await page.locator('#logout').click();await page.locator('#auth').waitFor({state:'visible'});
   assert.deepEqual(errors,[]);
-  console.log('PASS: centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, resource settings, password change and logout');
+  console.log('PASS: centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, online public URL/fallback/copy, 32 default and 48 configured concurrency, resource settings, password change and logout');
 }catch(error){
   if(page)await page.screenshot({path:join(output,'failure.png'),fullPage:true}).catch(()=>{});
   throw error;
