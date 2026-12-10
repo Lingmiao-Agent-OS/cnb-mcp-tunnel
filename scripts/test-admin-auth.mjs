@@ -71,7 +71,9 @@ try{
   assert.equal((await callSso('/api/settings','PATCH',{Origin:ssoOrigin}, {limit:32})).status,200);
   assert.equal((await callSso('/api/admin/password','POST',{Origin:ssoOrigin},{currentPassword:next,newPassword:old})).status,403);
   assert.equal((await callSso('/api/admin/logout','POST',{Origin:ssoOrigin})).status,403);
-  assert.equal((await callSso('/mcp','POST',{Origin:ssoOrigin},{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}})).status,401);
+  const mcpInit={jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}};
+  assert.equal((await callSso('/mcp','POST',{Origin:ssoOrigin},mcpInit)).status,403,'MCP origin guard runs first');
+  assert.equal((await callSso('/mcp','POST',{},mcpInit)).status,401,'Valid admin proxy headers are not MCP credentials');
   assert.equal((await login(next)).status,200);
   assert.equal((await api('/api/overview','GET',undefined,'sso')).status,401);
   await gateway.close();gateway=undefined;
