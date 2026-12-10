@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createAdminAuth } from './admin-auth.mjs';
+import { createChatGptOAuth } from './chatgpt-oauth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
 import { readResourceLimits } from './resource-limits.mjs';
 import { createGate } from './request-gate.mjs';
@@ -29,12 +30,14 @@ function normalize(input, old) {
   const type = old?.type || input.type || 'tunnel';
   if(!['tunnel','http'].includes(type))fail('Invalid connection type');
   if(type==='http'){
-    const allowed=old?['name','enabled']:['type','name','enabled','cnbToken','accessHash'];
+    const allowed=old?['name','enabled']:['type','name','enabled','cnbToken','accessHash','authRevision'];
     if(Object.keys(input).some(k=>!allowed.includes(k)))fail('Unsupported HTTP connection field');
     const data={...old,...input};
     const name=secret(data.name,'name');
     if(name.length>80||typeof data.enabled!=='boolean'||!/^([0-9a-f]{64})$/.test(data.accessHash||''))fail('Invalid HTTP connection');
-    return {id:old?.id??randomUUID(),type,name,enabled:data.enabled,cnbToken:secret(data.cnbToken,'CNB Token'),accessHash:data.accessHash};
+    const authRevision=data.authRevision??data.accessHash;
+    if(!/^[0-9a-f]{64}$/.test(authRevision))fail('Invalid authorization revision');
+    return {id:old?.id??randomUUID(),type,name,enabled:data.enabled,cnbToken:secret(data.cnbToken,'CNB Token'),accessHash:data.accessHash,authRevision};
   }
   const allowed = old ? ['name', 'runtimeKey', 'proxy', 'enabled'] : ['type', 'name', 'tunnelId', 'runtimeKey', 'cnbToken', 'proxy', 'enabled'];
   if (Object.keys(input).some(k => !allowed.includes(k))) fail('Unsupported field; CNB credential and Tunnel ID are immutable. Create a new connection for a different identity.');
@@ -111,6 +114,7 @@ export async function createGateway({
   restartMs = 3000,
   launchHttp, httpIdleMs, globalLimit=Number(process.env.GATEWAY_MAX_CONCURRENT_REQUESTS||32),
   maxHttpWorkers=Number(process.env.GATEWAY_MAX_HTTP_WORKERS||64),
+  fetchOAuthMetadata, oauthNow,
 } = {}) {
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
@@ -135,14 +139,21 @@ export async function createGateway({
   const slots = new Map(), logs = [];
   const limitPath=join(root,'concurrency.json');
   try { globalLimit=JSON.parse(await fs.readFile(limitPath,'utf8')).limit; } catch(e){if(e.code!=='ENOENT')throw e;}
-  const gate=await createGate({limit:globalLimit});
   const hash=value=>createHash('sha256').update(value).digest('hex');
-  function authorize(header){
-    if(typeof header!=='string'||!/^Bearer [A-Za-z0-9_-]{43}$/.test(header))return null;
-    const digest=Buffer.from(hash(header.slice(7)),'hex');
+  function authenticateKey(value){
+    if(typeof value!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(value))return null;
+    const digest=Buffer.from(hash(value),'hex');
     return entries.find(e=>e.type==='http'&&e.enabled&&timingSafeEqual(Buffer.from(e.accessHash,'hex'),digest));
   }
-  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,maxWorkers:maxHttpWorkers, ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
+  const oauth=createChatGptOAuth({root,getIssuer:()=>endpoint,getAccount:id=>entries.find(e=>e.id===id),authenticateKey,...(fetchOAuthMetadata?{fetchMetadata:fetchOAuthMetadata}:{}),...(oauthNow?{now:oauthNow}:{})});
+  let gate;
+  try{gate=await createGate({limit:globalLimit});}catch(e){oauth.close();throw e;}
+  function authorize(header,path='/mcp'){
+    if(typeof header!=='string'||!/^Bearer /i.test(header))return null;
+    const value=header.slice(7);
+    return authenticateKey(value)||oauth.verify(value,path);
+  }
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers, ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
   function event(id, message) {
     logs.unshift({ time: new Date().toISOString(), id, message });
@@ -243,15 +254,22 @@ export async function createGateway({
     try {
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && ['/healthz', '/readyz'].includes(url.pathname)) return json(res, closing ? 503 : 200, { ok: !closing });
-      if (req.method === 'GET' && ['/', '/admin', '/admin.js'].includes(url.pathname)) {
+      if (req.method === 'GET' && ['/admin', '/admin/', '/admin/admin.js', '/admin.js'].includes(url.pathname)) {
         res.writeHead(200, {
-          'Content-Type': url.pathname !== '/admin.js' ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
+          'Content-Type': !url.pathname.endsWith('.js') ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
           'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
         });
-        return res.end(url.pathname !== '/admin.js' ? adminHtml : adminJs);
+        return res.end(!url.pathname.endsWith('.js') ? adminHtml : adminJs);
       }
-      if (url.pathname==='/mcp') return await http.handle(req,res);
+      if(oauth.matches(url.pathname)){
+        if(closing)return json(res,503,{error:'Gateway shutting down'});
+        return await oauth.handle(req,res,url);
+      }
+      if(url.pathname==='/'||url.pathname==='/mcp'){
+        if(url.search)return json(res,400,{error:'MCP credentials must not be in the URL'});
+        return await http.handle(req,res,url.pathname);
+      }
       if (!url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
       const adminHeader=req.headers.authorization;
       if(req.method==='POST'&&url.pathname==='/api/admin/login'){
@@ -282,12 +300,12 @@ export async function createGateway({
         const input=await readBody(req);
         if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!Object.hasOwn(input,'publicMcpUrl')||(input.publicMcpUrl!==null&&typeof input.publicMcpUrl!=='string'))fail('Provide publicMcpUrl as an HTTPS URL or null');
         let next;
-        try{next=publicMcpUrl(input.publicMcpUrl);}catch{fail('Enter an HTTPS URL ending in /mcp, without credentials, query or fragment');}
+        try{next=publicMcpUrl(input.publicMcpUrl);}catch{fail('Enter an HTTPS origin, without credentials, query or fragment');}
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
           admin.requireAdmin(adminHeader);
           await atomicWrite(endpointPath,JSON.stringify({publicMcpUrl:next}));
-          endpoint=next;endpointSource='saved';
+          endpoint=next;endpointSource='saved';oauth.sync();
           event('admin','public MCP URL updated');
           return {publicMcpUrl:endpoint,publicMcpUrlSource:endpointSource};
         });
@@ -313,7 +331,8 @@ export async function createGateway({
           const old=entries.find(e=>e.id===rotateId&&e.type==='http');
           if(!old)fail('Unknown HTTP connection');
           const accessToken=randomBytes(32).toString('base64url');
-          await persist(entries.map(e=>e.id===old.id?{...e,accessHash:hash(accessToken)}:e));
+          await persist(entries.map(e=>e.id===old.id?{...e,accessHash:hash(accessToken),authRevision:randomBytes(32).toString('hex')}:e));
+          oauth.revokeAccount(old.id);
           await http.invalidate(old.id);
           event(old.id,'HTTP access token rotated');
           return {id:old.id,accessToken};
@@ -334,16 +353,17 @@ export async function createGateway({
         let accessToken;
         let fields=input;
         if(create&&input?.type==='http'){
-          if(Object.hasOwn(input,'accessHash'))fail('HTTP access tokens are issued by the gateway');
+          if(Object.hasOwn(input,'accessHash')||Object.hasOwn(input,'authRevision'))fail('HTTP access tokens are issued by the gateway');
           accessToken=randomBytes(32).toString('base64url');
-          fields={...input,accessHash:hash(accessToken)};
+          fields={...input,accessHash:hash(accessToken),authRevision:randomBytes(32).toString('hex')};
         }
         const entry=normalize(fields,old);
+        if(entry.type==='http'&&old&&old.enabled!==entry.enabled)entry.authRevision=randomBytes(32).toString('hex');
         if (entry.type==='tunnel' && entries.some(e => e.type==='tunnel'&&e.id !== entry.id && e.tunnelId === entry.tunnelId)) fail('Duplicate Tunnel ID');
         const changed = !old || ['runtimeKey','proxy','enabled'].some(k => old[k] !== entry[k]);
         await persist(old ? entries.map(e => e.id === entry.id ? entry : e) : [...entries, entry]);
         if (changed) {
-          if(entry.type==='http')await http.invalidate(entry.id);
+          if(entry.type==='http'){oauth.revokeAccount(entry.id);await http.invalidate(entry.id);}
           else {await stop(entry.id);await start(entry);}
         }
         event(entry.id, old ? 'configuration updated' : 'connection added');
@@ -358,7 +378,7 @@ export async function createGateway({
   });
   server.requestTimeout = 15_000;
   try { for (const entry of entries) await start(entry); }
-  catch(e){closing=true;await Promise.allSettled([...slots.keys()].map(stop));await http.close();await gate.close();throw e;}
+  catch(e){closing=true;await Promise.allSettled([...slots.keys()].map(stop));await http.close();await gate.close();oauth.close();throw e;}
   return {
     server,
     async close() {
@@ -368,7 +388,7 @@ export async function createGateway({
       await Promise.all([...slots.keys()].map(stop));
       await http.close();
       await gate.close();
-      if (server.listening) await new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
+      try{if (server.listening) await new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve()));}finally{oauth.close();}
     },
   };
 }

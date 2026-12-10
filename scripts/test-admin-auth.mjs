@@ -27,7 +27,7 @@ try{
   const b=(await(await login(old)).json()).sessionToken;assert.notEqual(a,b);
   assert.match(a,/^adm_/);
   const overview=await(await api('/api/overview','GET',undefined,a)).json();
-  assert.equal(overview.publicMcpUrl,'https://mcp.example.test/mcp');
+  assert.equal(overview.publicMcpUrl,'https://mcp.example.test');
   const added=await api('/api/connections','POST',{type:'http',name:'fixture',enabled:true,cnbToken:'fixture-cnb'},a);
   assert.equal(added.status,201);const entry=await added.json();
   assert.equal((await api('/api/overview','GET',undefined,entry.accessToken)).status,401);

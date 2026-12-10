@@ -7,11 +7,88 @@ const eventLabels={'administrator password changed':'管理员密码已修改','
 let token='',editing=null,connections=[],events=[],endpoint=null,endpointSource='unset',activeTab='overview';
 let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false;
 let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false,endpointBusy=false;
+let confirmation=null,toastTimer=null;
 const fmt=value=>Number.isFinite(value)?value.toLocaleString('zh-CN'):'—';
 const write=(id,value)=>{$(id).textContent=String(value);};
 function notice(id,message='',ok=false){
   const el=$(id);el.textContent=message;el.classList.toggle('ok',ok);
+  if(id==='message'){
+    clearTimeout(toastTimer);
+    const toast=$('toast');toast.hidden=!message;toast.classList.toggle('ok',ok);
+    write('toast-heading',ok?'操作成功':'操作提示');
+    $('toast-symbol').setAttribute('href',ok?'#i-check':'#i-warning');
+    if(message&&ok)toastTimer=setTimeout(()=>notice('message'),4500);
+  }
 }
+$('dismiss-toast').addEventListener('click',()=>notice('message'));
+
+// Validation uses the control's validity state but our own message and
+// focus handling. All forms have novalidate, so no browser bubble is shown.
+function checkForm(form,messageId){
+  const fields=[...form.elements].filter(el=>el.willValidate&&!el.disabled);
+  for(const field of fields)field.removeAttribute('aria-invalid');
+  const field=fields.find(el=>!el.validity.valid);
+  if(!field)return true;
+  field.setAttribute('aria-invalid','true');
+  const name=field.closest('label')?.firstChild?.textContent?.trim()||'该字段';
+  const message=field.validity.valueMissing?'请填写'+name:
+    field.validity.typeMismatch?'请输入有效的'+name:
+    field.validity.rangeUnderflow||field.validity.rangeOverflow||field.validity.stepMismatch||field.validity.badInput?'请输入符合范围要求的'+name:'请检查'+name;
+  notice(messageId,message);field.focus();return false;
+}
+for(const form of document.querySelectorAll('form')){
+  form.addEventListener('input',event=>event.target.removeAttribute('aria-invalid'));
+  form.addEventListener('reset',()=>{for(const el of form.elements)el.removeAttribute('aria-invalid');});
+}
+
+// Single application-owned confirmation dialog, with safe cancel as the
+// default focus. No implicit retries of potentially completed mutations.
+function confirmOperation({title,description,target,label,execute}){
+  if(!token||confirmation)return Promise.resolve(null);
+  return new Promise(resolve=>{
+    const state={epoch,execute,resolve,busy:false,failed:false,label};
+    confirmation=state;
+    write('confirm-title',title);write('confirm-description',description);write('confirm-target',target);
+    write('confirm-submit',label);write('confirm-cancel','取消');notice('confirm-message');
+    $('confirm-submit').disabled=false;$('confirm-cancel').disabled=false;
+    try{$('confirm-dialog').showModal();$('confirm-cancel').focus();}
+    catch(error){confirmation=null;resolve(null);showError(error);}
+  });
+}
+function finishConfirmation(value=null){
+  const state=confirmation;
+  confirmation=null;
+  if($('confirm-dialog').open)$('confirm-dialog').close();
+  notice('confirm-message');
+  if(state)state.resolve(value);
+}
+$('confirm-cancel').addEventListener('click',()=>{if(confirmation&&!confirmation.busy)finishConfirmation();});
+$('confirm-dialog').addEventListener('cancel',event=>{
+  event.preventDefault();
+  if(confirmation&&!confirmation.busy)finishConfirmation();
+});
+$('confirm-dialog').addEventListener('close',()=>{
+  if(!$('confirm-dialog').open&&confirmation)finishConfirmation();
+});
+$('confirm-submit').addEventListener('click',async()=>{
+  const state=confirmation;
+  if(!state||state.busy||state.failed||state.epoch!==epoch)return;
+  state.busy=true;$('confirm-submit').disabled=true;$('confirm-cancel').disabled=true;
+  write('confirm-submit','处理中…');notice('confirm-message');
+  try{
+    const result=await state.execute();
+    if(confirmation===state&&state.epoch===epoch)finishConfirmation({result});
+  }catch(error){
+    if(confirmation!==state||state.epoch!==epoch)return;
+    state.busy=false;state.failed=true;
+    // A failed/lost response may have followed a completed token rotation.
+    // Close and inspect before starting another action.
+    write('confirm-submit','未确认成功');write('confirm-cancel','关闭');
+    $('confirm-cancel').disabled=false;
+    notice('confirm-message',(error?.message||'请求失败')+'。请关闭弹窗并刷新状态核实结果。');
+    $('confirm-cancel').focus();
+  }
+});
 function showError(error){
   notice(token?'message':'login-message',error?.message||'请求失败');
 }
@@ -50,6 +127,7 @@ function clearEditor(){
 }
 function loggedOut(message='',ok=false){
   epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;endpointSource='unset';rowsKey='';logsKey='';limitDirty=false;
+  finishConfirmation();
   if($('endpoint-editor').open)$('endpoint-editor').close();
   $('endpoint-form').reset();notice('endpoint-message');
   if($('editor').open)$('editor').close();
@@ -106,15 +184,18 @@ function renderConnections(){
     cell(row,'状态',node('span','pill '+(ready(c)?'good':c.enabled?'bad':'muted'),labels[c.status]||c.status));
     const actions=node('div','row-actions');
     actions.append(button('编辑',()=>edit(c)),button(c.enabled?'停用':'启用',async()=>{
-      if(c.enabled&&!window.confirm('仅停止此接入，保留工作区。确认？'))return;
-      const current=epoch;await api('/api/connections/'+c.id,'PATCH',{enabled:!c.enabled});
+      const current=epoch,execute=()=>api('/api/connections/'+c.id,'PATCH',{enabled:!c.enabled});
+      if(c.enabled){
+        const accepted=await confirmOperation({title:'停用接入',description:'停用后此接入无法继续调用 MCP 工具，已有会话可能中断。Git 工作区和授权配置会保留，可随时重新启用。',target:c.name,label:'确认停用',execute});
+        if(!accepted||current!==epoch)return;
+      }else await execute();
       if(current!==epoch)return;
       notice('message',c.enabled?'接入已停用':'接入已启用',true);await refresh();
     },{danger:c.enabled}));
     if(c.type==='http')actions.append(button('重签访问令牌',async()=>{
-      if(!window.confirm('旧令牌及其会话将失效，确认？'))return;
-      const current=epoch,result=await api('/api/connections/'+c.id+'/rotate-access','POST');
-      if(current!==epoch)return;showIssued(result.accessToken);await refresh();
+      const current=epoch;
+      const accepted=await confirmOperation({title:'重签访问令牌',description:'旧访问令牌及其会话将立即失效。新令牌仅展示一次，需要更新使用此接入的客户端配置。',target:c.name,label:'确认重签',execute:()=>api('/api/connections/'+c.id+'/rotate-access','POST')});
+      if(!accepted||current!==epoch)return;showIssued(accepted.result.accessToken);await refresh();
     }));
     cell(row,'操作',actions);fragment.append(row);
   }
@@ -141,8 +222,9 @@ function renderLogs(){
   $('logs').replaceChildren(fragment);write('log-count','显示 '+records.length+' / '+events.length+' 条事件');
 }
 function renderEndpoint(){
-  const automatic=location.origin+'/mcp';
-  const state=endpoint?'已指定 HTTPS 地址 · 尚未验证可达性':location.protocol==='https:'?'自动识别 · 当前 HTTPS 访问地址，尚未验证 MCP 可达性':'自动识别 · 当前 HTTP 访问地址（参考，适用于内网测试）';
+  const automatic=location.origin;
+  const state=endpoint?'OAuth 自动发现已启用 · 尚未验证公网可达性':location.protocol==='https:'?'自动识别 · 保存此 HTTPS 地址即可启用 OAuth':'自动识别 · 当前 HTTP 地址（参考，适用于内网测试）';
+  write('edit-endpoint',!endpoint&&location.protocol==='https:'?'启用 OAuth':'修改地址');
   for(const id of ['public-endpoint','overview-endpoint']){
     write(id,endpoint||automatic);$(id).classList.toggle('configured',!!endpoint);
     write(id+'-state',state);
@@ -191,7 +273,7 @@ $('toggle-password').addEventListener('click',()=>{
   write('toggle-password',visible?'隐藏':'显示');$('toggle-password').setAttribute('aria-pressed',String(visible));$('toggle-password').setAttribute('aria-label',visible?'隐藏密码':'显示密码');
 });
 $('login-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(loginBusy)return;loginBusy=true;$('login').disabled=true;write('login','登录中…');notice('login-message');
+  event.preventDefault();if(loginBusy||!checkForm(event.currentTarget,'login-message'))return;loginBusy=true;$('login').disabled=true;write('login','登录中…');notice('login-message');
   try{
     const password=$('admin-token').value;$('admin-token').value='';
     const result=await api('/api/admin/login','POST',{username:$('admin-user').value,password});
@@ -216,8 +298,8 @@ for(const [buttonId,textId] of [['copy-overview-url','overview-endpoint'],['copy
 }
 $('edit-endpoint').addEventListener('click',()=>{
   if(endpointBusy||$('endpoint-editor').open)return;
-  $('endpoint-input').value=endpoint||'';
-  $('endpoint-input').placeholder=location.protocol==='https:'?location.origin+'/mcp':'https://example.com/mcp';
+  $('endpoint-input').value=endpoint||(location.protocol==='https:'?location.origin:'');
+  $('endpoint-input').placeholder=location.protocol==='https:'?location.origin:'https://example.com';
   renderEndpoint();notice('endpoint-message');$('endpoint-editor').showModal();$('endpoint-input').focus();
 });
 $('cancel-endpoint').addEventListener('click',()=>{if(!endpointBusy&&$('endpoint-editor').open)$('endpoint-editor').close();});
@@ -226,7 +308,7 @@ $('endpoint-editor').addEventListener('close',()=>{
   if(!$('endpoint-editor').open){$('endpoint-form').reset();notice('endpoint-message');}
 });
 $('endpoint-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(endpointBusy)return;endpointBusy=true;
+  event.preventDefault();if(endpointBusy||!checkForm(event.currentTarget,'endpoint-message'))return;endpointBusy=true;
   const current=epoch,submit=$('save-endpoint'),cancel=$('cancel-endpoint');
   submit.disabled=true;cancel.disabled=true;notice('endpoint-message');
   try{
@@ -244,13 +326,13 @@ $('endpoint-form').addEventListener('submit',async event=>{
 });
 $('limit').addEventListener('input',()=>{limitDirty=true;});
 $('limit-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(limitBusy)return;limitBusy=true;const submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;
+  event.preventDefault();if(limitBusy||!checkForm(event.currentTarget,'message'))return;limitBusy=true;const submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;
   try{
     await api('/api/settings','PATCH',{limit:Number($('limit').value)});limitDirty=false;notice('message','资源设置已保存',true);await refresh();
   }catch(error){showError(error);}finally{limitBusy=false;submit.disabled=false;}
 });
 $('password-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(passwordBusy)return;
+  event.preventDefault();if(passwordBusy||!checkForm(event.currentTarget,'message'))return;
   const currentPassword=$('current-password').value,newPassword=$('new-password').value;
   if(newPassword!==$('confirm-password').value){showError(new Error('两次输入的新密码不一致'));return;}
   passwordBusy=true;const submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;$('password-form').reset();
@@ -279,7 +361,7 @@ $('cancel').addEventListener('click',closeEditor);$('close-editor').addEventList
 $('editor').addEventListener('cancel',event=>{if(savingEntry)event.preventDefault();});
 $('editor').addEventListener('close',()=>{if(!$('editor').open)clearEditor();});
 function showIssued(value){
-  clearIssued();write('mcp-url',endpoint||location.origin+'/mcp');$('issued-token').value=value;
+  clearIssued();write('mcp-url',endpoint||location.origin);$('issued-token').value=value;
   if(!$('issued').open)$('issued').showModal();
 }
 $('issued').addEventListener('cancel',event=>event.preventDefault());
@@ -291,7 +373,7 @@ $('copy-issued').addEventListener('click',async()=>{
   catch{$('issued-token').focus();$('issued-token').select();write('issued-message','已选中密钥，请使用系统复制快捷键');}
 });
 $('entry-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(savingEntry)return;savingEntry=true;
+  event.preventDefault();if(savingEntry||!checkForm(event.currentTarget,'editor-message'))return;savingEntry=true;
   $('save-entry').disabled=true;$('cancel').disabled=true;$('close-editor').disabled=true;notice('editor-message');
   const current=epoch,wasEditing=editing;
   const data={name:$('name').value,enabled:$('entry-enabled').checked};

@@ -1,4 +1,6 @@
-# V2.1 HTTPS 优先：单管理员、独立 Bearer 密钥
+# V2.1 历史设计：单管理员、独立 Bearer 密钥
+
+> 此文保留原 V2.1 设计记录。当前 ChatGPT 网页 OAuth 和根路径接入方式以 [chatgpt-web-oauth.md](chatgpt-web-oauth.md) 为准。
 
 本轮保持最简方案，不引入普通用户账号、注册、仓库 RBAC、额外 OAuth 服务或数据库。原 V2 的 Tunnel、HTTP 账户、CNB Token、自动工作区、并发及 PVC/Compose 数据卷保持兼容。ChatGPT 固定密钥模式只在实际客户端支持时使用；不是已完成的 ChatGPT 网页连接验收。
 

@@ -80,7 +80,7 @@ test "$(docker inspect -f '{{.Image}}' "$second")" = "$after_expected"
 endpoint="http://$(compose port cnb-mcp-gateway 8082)"
 auth="Authorization: Bearer $(login_admin "$new_password")"
 curl -fsS -H "$auth" "$endpoint/api/overview" > "$tmp/overview.json"
-python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert a["publicMcpUrl"]=="https://compose.example.test/mcp"; assert a["concurrency"]["limit"]==48; assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
+python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert a["publicMcpUrl"]=="https://compose.example.test"; assert a["concurrency"]["limit"]==48; assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
 echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data, updated administrator password, public URL and online concurrency"
 
 
@@ -95,7 +95,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
   -keyout "$tmp/tls/privkey.pem" -out "$tmp/tls/fullchain.pem" >/dev/null 2>&1
 sed -e "s/listen 443 ssl;/listen $tls_port ssl;/" \
   -e 's/server_name cnb-mcp.example.com;/server_name 127.0.0.1;/' \
-  -e "s|127.0.0.1:8082/mcp|127.0.0.1:$upstream_port/mcp|" \
+  -e "s|127.0.0.1:8082|127.0.0.1:$upstream_port|g" \
   -e 's|/var/log/nginx/cnb-mcp-access.log|/dev/stdout|' \
   -e 's|/var/log/nginx/cnb-mcp-error.log|/dev/stderr|' \
   "$repo_root/deploy/nginx-mcp.conf.example" > "$tmp/nginx.conf"
@@ -108,8 +108,9 @@ for n in $(seq 1 30); do
   if tls_curl "$secure/" -o /dev/null 2>/dev/null; then break; fi
   sleep 1
 done
-test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/")" = 404
-for route in /admin /admin.js /api/overview /api/admin/login /healthz /readyz; do
+test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/")" = 401
+curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d "{\"publicMcpUrl\":\"$secure\"}" "$endpoint/api/settings/public-url" >/dev/null
+for route in /admin /admin/ /admin.js /admin/admin.js /api/overview /api/admin/login /healthz /readyz; do
   test "$(tls_curl -o /dev/null -w '%{http_code}' -H "$auth" "$secure$route")" = 404
 done
 test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/mcp?token=synthetic")" = 400
@@ -127,6 +128,8 @@ python3 -c 'import json,sys; x=json.load(open(sys.argv[1]));assert x["result"]["
 test "$(tls_curl -o /dev/null -w '%{http_code}' -H "$mcp_auth" -H "Mcp-Session-Id: $session" -H 'Mcp-Protocol-Version: 2025-03-26' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$secure/mcp")" = 202
 tls_curl -f -H "$mcp_auth" -H "Mcp-Session-Id: $session" -H 'Mcp-Protocol-Version: 2025-03-26' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$secure/mcp" > "$tmp/mcp-tools.json"
 python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); names={v["name"] for v in x["result"]["tools"]};assert {"cnb_run","cnb_git_list_workspaces"}<=names;print("PASS: trusted TLS test proxy, HTTP Bearer handshake and actual CNB CLI discovery:",len(names),"tools")' "$tmp/mcp-tools.json"
+# Real OAuth flow over TLS, without contacting ChatGPT or live CNB.
+printf '%s' "$mcp_token" | python3 "$repo_root/scripts/test-oauth-tls.py" "$secure" "$tmp/tls/fullchain.pem"
 # Verify the configured access log omits query strings and Authorization.
 if docker logs "$proxy" 2>&1 | grep -F -q "$mcp_token"; then
   echo "FAIL: Bearer credential in proxy logs" >&2
@@ -136,4 +139,4 @@ if docker logs "$proxy" 2>&1 | grep -F -q 'token=synthetic'; then
   echo "FAIL: query credential in proxy logs" >&2
   exit 1
 fi
-echo "PASS: public HTTPS exposes only /mcp, rejects missing/wrong authentication and query credentials, admin routes remain private"
+echo "PASS: public HTTPS exposes MCP and OAuth allowlist, rejects missing/wrong authentication and query credentials, admin routes remain private"

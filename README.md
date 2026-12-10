@@ -4,7 +4,7 @@
 
 ## V2.1 HTTPS 优先网关（候选）
 
-新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前为内部测试版，已增加私有 Bearer HTTP MCP 直连及全局工具并发控制，ChatGPT 私有插件 Bearer 接入仍需现场验证；未引入 OAuth，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
+新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前为内部测试版，已增加私有 Bearer HTTP MCP 直连及全局工具并发控制，新增 ChatGPT 网页 OAuth 自动发现及首次访问密钥授权，仍须实际公网 ChatGPT 联调；内部测试版，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
 
 Docker Compose 网关部署（默认拉取 GHCR 最新镜像）：
 
@@ -15,7 +15,7 @@ chmod 600 .env.gateway
 docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
 ```
 
-访问 `http://127.0.0.1:8082/admin`，用户名固定 `admin`，密码为首次配置的 `GATEWAY_ADMIN_PASSWORD`（旧版 `GATEWAY_ADMIN_TOKEN` 可作初始密码）。密码修改后以持久化密码为准，旧环境变量不会恢复密码。远程服务器建议 SSH 端口转发；公网仅使用 Nginx 模板暴露 `/mcp`。详见 [HTTPS 与私有插件](docs/gateway-v2.1.md)。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
+访问 `http://127.0.0.1:8082/admin`，用户名固定 `admin`，密码为首次配置的 `GATEWAY_ADMIN_PASSWORD`（旧版 `GATEWAY_ADMIN_TOKEN` 可作初始密码）。密码修改后以持久化密码为准，旧环境变量不会恢复密码。远程服务器建议 SSH 端口转发；公网使用新版 Nginx 模板暴露根 MCP 路径、兼容 `/mcp` 和精确 OAuth 路由。管理员保存一次可信 HTTPS 域名后，ChatGPT 添加自定义 MCP 服务器使用根域名并选 OAuth。详见 [ChatGPT 网页接入](docs/chatgpt-web-oauth.md)。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
 
 运行概览默认自动识别 MCP URL，可从接入服务卡片按需修改；资源设置仅调整并发（默认 32，可设 1–128）及查看资源。Compose 默认限制 4 核、4GiB RAM、无额外 Swap、2048 任务；HTTP Worker 上限默认 64，均可通过 .env.gateway 中对应配置调整。已有后台保存的并发和地址优先于环境变量。未配置公网地址时展示当前访问地址作为参考。参见 [团队部署及扩容](docs/gateway-team-resources.md)。
 

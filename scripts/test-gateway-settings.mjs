@@ -34,12 +34,12 @@ try{
     assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:'https://evil.example/mcp'},'')).status,401);
     for(const url of [false,0,{},'http://example.test/mcp','https://u:p@example.test/mcp','https://@example.test/mcp','https://example.test/mcp?token=x','https://example.test/mcp#x','https://example.test/admin','https:\\example.test\\mcp'])assert.equal((await update({publicMcpUrl:url})).status,400);
     assert.equal((await update({publicMcpUrl:'https://mcp.example.test/mcp',other:true})).status,400);
-    const result=await update({publicMcpUrl:'https://team.example.test/mcp'});assert.equal(result.status,200);assert.equal((await result.json()).publicMcpUrl,'https://team.example.test/mcp');
-    value=await overview();assert.equal(value.publicMcpUrl,'https://team.example.test/mcp');assert.equal(value.publicMcpUrlSource,'saved');assert.equal(value.concurrency.limit,32);
+    const result=await update({publicMcpUrl:'https://team.example.test/mcp'});assert.equal(result.status,200);assert.equal((await result.json()).publicMcpUrl,'https://team.example.test');
+    value=await overview();assert.equal(value.publicMcpUrl,'https://team.example.test');assert.equal(value.publicMcpUrlSource,'saved');assert.equal(value.concurrency.limit,32);
     assert.equal((await admin('/api/settings','PATCH',{limit:48})).status,200);
     assert.equal((await overview()).concurrency.limit,48);
     await stop();await start({publicUrl:'https://old.example.test/mcp',globalLimit:16,maxHttpWorkers:96});
-    value=await overview();assert.equal(value.publicMcpUrl,'https://team.example.test/mcp');assert.equal(value.concurrency.limit,48);assert.equal(value.http.workerLimit,96);assert.equal(value.connections[0].id,identity.id);
+    value=await overview();assert.equal(value.publicMcpUrl,'https://team.example.test');assert.equal(value.concurrency.limit,48);assert.equal(value.http.workerLimit,96);assert.equal(value.connections[0].id,identity.id);
     assert.equal((await update({publicMcpUrl:null})).status,200);
     await stop();await start({publicUrl:'https://old.example.test/mcp'});
     value=await overview();assert.equal(value.publicMcpUrl,null);assert.equal(value.publicMcpUrlSource,'saved');assert.equal(value.concurrency.limit,48);
