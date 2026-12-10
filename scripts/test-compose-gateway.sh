@@ -8,12 +8,14 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 project="cnb-compose-ci-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:10])')"
 registry="${project}-registry"
+proxy="${project}-https"
 remote=""
 cleanup() {
   if [[ -n "$remote" ]]; then
     CNB_MCP_IMAGE="$remote" docker compose -p "$project" --env-file "$tmp/.env.gateway" -f "$tmp/docker-compose.gateway.yml" down -v >/dev/null 2>&1 || true
     docker image rm "$remote" >/dev/null 2>&1 || true
   fi
+  docker rm -f "$proxy" >/dev/null 2>&1 || true
   docker rm -f "$registry" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
@@ -76,3 +78,58 @@ auth="Authorization: Bearer $(login_admin "$new_password")"
 curl -fsS -H "$auth" "$endpoint/api/overview" > "$tmp/overview.json"
 python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
 echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data and updated administrator password"
+
+
+# Use a real TLS-terminating nginx with an isolated, locally trusted cert.
+# This exercises the checked-in proxy template, not a simulated HTTP route.
+tls_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+upstream_port="$(compose port cnb-mcp-gateway 8082 | sed -n 's/^127\.0\.0\.1://p')"
+test -n "$upstream_port"
+mkdir "$tmp/tls"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+  -addext 'subjectAltName=IP:127.0.0.1' \
+  -keyout "$tmp/tls/privkey.pem" -out "$tmp/tls/fullchain.pem" >/dev/null 2>&1
+sed -e "s/listen 443 ssl;/listen $tls_port ssl;/" \
+  -e 's/server_name cnb-mcp.example.com;/server_name 127.0.0.1;/' \
+  -e "s|127.0.0.1:8082/mcp|127.0.0.1:$upstream_port/mcp|" \
+  -e 's|/var/log/nginx/cnb-mcp-access.log|/dev/stdout|' \
+  -e 's|/var/log/nginx/cnb-mcp-error.log|/dev/stderr|' \
+  "$repo_root/deploy/nginx-mcp.conf.example" > "$tmp/nginx.conf"
+docker run -d --name "$proxy" --network host \
+  -v "$tmp/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+  -v "$tmp/tls:/etc/nginx/tls:ro" nginx:1.28-alpine >/dev/null
+secure="https://127.0.0.1:$tls_port"
+tls_curl() { curl -sS --max-time 20 --cacert "$tmp/tls/fullchain.pem" "$@"; }
+for n in $(seq 1 30); do
+  if tls_curl "$secure/" -o /dev/null 2>/dev/null; then break; fi
+  sleep 1
+done
+test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/")" = 404
+for route in /admin /admin.js /api/overview /api/admin/login /healthz /readyz; do
+  test "$(tls_curl -o /dev/null -w '%{http_code}' -H "$auth" "$secure$route")" = 404
+done
+test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/mcp?token=synthetic")" = 400
+test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/mcp")" = 401
+test "$(tls_curl -o /dev/null -w '%{http_code}' -H "$auth" "$secure/mcp")" = 401
+mcp_token="$(curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"type":"http","name":"tls-test","cnbToken":"offline-fixture-token","enabled":true}' "$endpoint/api/connections" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accessToken"])')"
+mcp_auth="Authorization: Bearer $mcp_token"
+tls_curl -f -D "$tmp/mcp-headers" -H "$mcp_auth" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tls-fixture","version":"1"}}}' \
+  "$secure/mcp" > "$tmp/mcp-initialize.json"
+session="$(awk 'tolower($1)=="mcp-session-id:"{gsub(/\r/,"",$2);print $2}' "$tmp/mcp-headers")"
+test -n "$session"
+python3 -c 'import json,sys; x=json.load(open(sys.argv[1]));assert x["result"]["capabilities"]["tools"]=={}' "$tmp/mcp-initialize.json"
+test "$(tls_curl -o /dev/null -w '%{http_code}' -H "$mcp_auth" -H "Mcp-Session-Id: $session" -H 'Mcp-Protocol-Version: 2025-03-26' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$secure/mcp")" = 202
+tls_curl -f -H "$mcp_auth" -H "Mcp-Session-Id: $session" -H 'Mcp-Protocol-Version: 2025-03-26' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$secure/mcp" > "$tmp/mcp-tools.json"
+python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); names={v["name"] for v in x["result"]["tools"]};assert {"cnb_run","cnb_git_list_workspaces"}<=names;print("PASS: trusted TLS test proxy, HTTP Bearer handshake and actual CNB CLI discovery:",len(names),"tools")' "$tmp/mcp-tools.json"
+# Verify the configured access log omits query strings and Authorization.
+if docker logs "$proxy" 2>&1 | grep -F -q "$mcp_token"; then
+  echo "FAIL: Bearer credential in proxy logs" >&2
+  exit 1
+fi
+if docker logs "$proxy" 2>&1 | grep -F -q 'token=synthetic'; then
+  echo "FAIL: query credential in proxy logs" >&2
+  exit 1
+fi
+echo "PASS: public HTTPS exposes only /mcp, rejects missing/wrong authentication and query credentials, admin routes remain private"
