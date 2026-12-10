@@ -54,6 +54,29 @@ try{
   await gateway.close();gateway=undefined;
   await start({}); // Bootstrap password can be removed after migration.
   assert.equal((await login(next)).status,200);
+  // The SSO path must not mint a local bearer, trust public headers, or authorize MCP.
+  await gateway.close();gateway=undefined;
+  const ssoKey='ab'.repeat(32),ssoOrigin='https://cnb-admin.example.test';
+  await start({ssoProxyKey:ssoKey,ssoOrigin});
+  const headers={'X-Agent-OS-Admin-Key':ssoKey,'X-Agent-OS-Admin-User':'fixture-admin','X-Agent-OS-CSRF':'1'};
+  const callSso=(path,method='GET',extra={},body)=>fetch(origin+path,{method,headers:{...headers,...extra,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  assert.equal((await api('/api/admin/session')).status,401);
+  assert.equal((await callSso('/api/admin/session','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})).status,401);
+  assert.equal((await callSso('/api/overview','GET',{'X-Agent-OS-Admin-User':''})).status,401);
+  assert.equal((await callSso('/api/overview','GET',{'X-Agent-OS-CSRF':''})).status,401);
+  const result=await callSso('/api/admin/session');assert.equal(result.status,200);assert.deepEqual(await result.json(),{sso:true});
+  assert.equal((await callSso('/api/overview')).status,200);
+  assert.equal((await callSso('/api/settings','PATCH',{}, {limit:32})).status,401);
+  assert.equal((await callSso('/api/settings','PATCH',{Origin:'https://evil.example.test'}, {limit:32})).status,401);
+  assert.equal((await callSso('/api/settings','PATCH',{Origin:ssoOrigin}, {limit:32})).status,200);
+  assert.equal((await callSso('/api/admin/password','POST',{Origin:ssoOrigin},{currentPassword:next,newPassword:old})).status,403);
+  assert.equal((await callSso('/api/admin/logout','POST',{Origin:ssoOrigin})).status,403);
+  assert.equal((await callSso('/mcp','POST',{Origin:ssoOrigin},{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}})).status,401);
+  assert.equal((await login(next)).status,200);
+  assert.equal((await api('/api/overview','GET',undefined,'sso')).status,401);
+  await gateway.close();gateway=undefined;
+  await start({});
+  assert.equal((await callSso('/api/admin/session')).status,401,'SSO disabled by default');
   // Deterministic idle expiry and rate limit using a fake clock.
   const isolated=join(root,'clock');await fs.mkdir(isolated);let time=0;
   const auth=await createAdminAuth({root:isolated,bootstrapPassword:old,atomicWrite:fs.writeFile,now:()=>time});
