@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createGateway } from './gateway.mjs';
+import { loginAdmin } from './test-admin-helper.mjs';
 
 // Runs only in the offline image with the pinned, real CNB CLI and proxy.
 // No real token, remote Git operation, or OpenAI connection.
@@ -14,7 +15,8 @@ try{
   gateway=await createGateway({root,adminToken,keyHex:'ef'.repeat(32),globalLimit:1});
   gateway.server.listen(0,'127.0.0.1');await once(gateway.server,'listening');
   const origin='http://127.0.0.1:'+gateway.server.address().port;
-  const admin=await fetch(origin+'/api/connections',{method:'POST',headers:{Authorization:'Bearer '+adminToken,'Content-Type':'application/json'},body:JSON.stringify({type:'http',name:'offline CLI',cnbToken:'offline-fixture-cnb-token',enabled:true})});
+  const sessionToken=await loginAdmin(origin,adminToken);
+  const admin=await fetch(origin+'/api/connections',{method:'POST',headers:{Authorization:'Bearer '+sessionToken,'Content-Type':'application/json'},body:JSON.stringify({type:'http',name:'offline CLI',cnbToken:'offline-fixture-cnb-token',enabled:true})});
   assert.equal(admin.status,201);const {accessToken}=await admin.json();
   let session;
   async function send(method,params,id){

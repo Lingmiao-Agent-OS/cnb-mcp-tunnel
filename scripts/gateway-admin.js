@@ -1,11 +1,19 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let token = '', editing = null, connections = [];
+let token = '', editing = null, connections = [], endpoint = null;
+function loggedOut(message=''){
+  token=''; editing=null; connections=[]; endpoint=null;
+  $('issued-token').value='';$('issued').hidden=true;
+  $('entry-form').reset();$('editor').hidden=true;$('password-form').reset();
+  $('connections').replaceChildren();$('logs').textContent='';
+  $('dashboard').hidden=true;$('logout').hidden=true;$('auth').hidden=false;
+  $('message').textContent=message;
+}
 const showError = error => { $('message').textContent = error.message || '请求失败'; };
 async function api(path, method = 'GET', data) {
   const r = await fetch(path, { method, headers: { Authorization: 'Bearer ' + token, ...(data ? { 'Content-Type': 'application/json' } : {}) }, ...(data ? { body: JSON.stringify(data) } : {}) });
   const result = await r.json();
-  if (!r.ok) throw new Error(result.error || '请求失败');
+  if(!r.ok){if(r.status===401&&token&&path!=='/api/admin/password')loggedOut('登录已失效，请重新登录');throw new Error(result.error||'请求失败');}
   return result;
 }
 function button(text, fn) {
@@ -17,8 +25,10 @@ function button(text, fn) {
 async function refresh() {
   const data = await api('/api/overview');
   connections = data.connections;
+  endpoint=data.publicMcpUrl||null;
+  $('public-endpoint').textContent=endpoint||'未配置 GATEWAY_PUBLIC_MCP_URL（仅本地测试）';
   $('total').textContent = connections.length;
-  $('ready').textContent = connections.filter(x => x.status === 'ready').length;
+  $('ready').textContent = connections.filter(x => ['ready','available'].includes(x.status)).length;
   $('enabled').textContent = connections.filter(x => x.enabled).length;
   $('gate-state').textContent='工具执行 '+data.concurrency.active+' / '+data.concurrency.limit+'，排队 '+data.concurrency.queued+'；HTTP Worker '+data.http.workers+'，会话 '+data.http.sessions;
   if(document.activeElement!==$('limit'))$('limit').value=data.concurrency.limit;
@@ -41,7 +51,7 @@ async function refresh() {
   $('logs').textContent = data.logs.map(l => l.time + '  ' + (connections.find(c => c.id === l.id)?.name || l.id) + '  ' + l.message).join('\n');
 }
 function showIssued(value){
-  $('mcp-url').textContent=location.origin+'/mcp';
+  $('mcp-url').textContent=endpoint||location.origin+'/mcp';
   $('issued-token').value=value;$('issued').hidden=false;
 }
 $('hide-issued').addEventListener('click',()=>{$('issued-token').value='';$('issued').hidden=true;});
@@ -59,7 +69,7 @@ function edit(c) {
   editing = c || null;
   $('entry-form').reset();
   $('form-title').textContent = c ? '编辑接入' : '新增接入';
-  $('type').value=c?.type||'tunnel';$('type').disabled=!!c;
+  $('type').value=c?.type||'http';$('type').disabled=!!c;
   $('name').value = c?.name || '';
   $('tunnel-id').value = c?.tunnelId || '';
   $('tunnel-id').disabled = !!c; $('cnb').disabled = !!c;
@@ -71,11 +81,22 @@ function edit(c) {
 }
 $('login').addEventListener('click', async () => {
   try {
-    token = $('admin-token').value; $('admin-token').value = '';
+    const password=$('admin-token').value; $('admin-token').value='';
+    const result=await api('/api/admin/login','POST',{username:$('admin-user').value,password});
+    token=result.sessionToken;
     await refresh(); $('auth').hidden = true; $('dashboard').hidden = false; $('logout').hidden = false; $('message').textContent = '';
-  } catch (e) { token = ''; showError(e); }
+  } catch (e) { loggedOut(e.message); }
 });
-$('logout').addEventListener('click', () => { token = ''; location.reload(); });
+$('admin-token').addEventListener('keydown',e=>{if(e.key==='Enter')$('login').click();});
+$('logout').addEventListener('click', async () => { try{await api('/api/admin/logout','POST');}catch{}finally{loggedOut();} });
+$('password-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const currentPassword=$('current-password').value,newPassword=$('new-password').value;
+  if(newPassword!==$('confirm-password').value){showError(new Error('两次输入的新密码不一致'));return;}
+  $('password-form').reset();
+  try{await api('/api/admin/password','POST',{currentPassword,newPassword});loggedOut('密码已更新，请重新登录');}
+  catch(e){showError(e);}
+});
 $('new').addEventListener('click', () => edit(null));
 $('cancel').addEventListener('click', () => { $('entry-form').reset(); $('editor').hidden = true; });
 $('refresh').addEventListener('click', () => refresh().catch(showError));
