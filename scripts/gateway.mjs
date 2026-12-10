@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { createAdminAuth } from './admin-auth.mjs';
+import { createAdminAuth, createProxyAdminAuth } from './admin-auth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
 import { createGate } from './request-gate.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
@@ -105,6 +105,7 @@ const killGroup = (child, signal) => {
 };
 export async function createGateway({
   root, keyHex, adminToken, adminPassword, publicUrl=process.env.GATEWAY_PUBLIC_MCP_URL,
+  ssoProxyKey=process.env.GATEWAY_SSO_PROXY_KEY, ssoOrigin=process.env.GATEWAY_SSO_ORIGIN,
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
@@ -112,6 +113,7 @@ export async function createGateway({
 } = {}) {
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
+  const proxyAdmin=createProxyAdminAuth({key:ssoProxyKey,origin:ssoOrigin});
   const endpoint=publicMcpUrl(publicUrl);
   const key = Buffer.from(keyHex, 'hex');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
@@ -242,16 +244,24 @@ export async function createGateway({
       if (url.pathname==='/mcp') return await http.handle(req,res);
       if (!url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
       const adminHeader=req.headers.authorization;
+      const sso=proxyAdmin(req);
+      const requireRequestAdmin=()=>{if(!sso)admin.requireAdmin(adminHeader);};
+      if(req.method==='GET'&&url.pathname==='/api/admin/session'){
+        if(!sso)return json(res,401,{error:'Unauthorized'});
+        return json(res,200,{sso:true});
+      }
       if(req.method==='POST'&&url.pathname==='/api/admin/login'){
         if(closing)return json(res,503,{error:'Gateway shutting down'});
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
         return json(res,200,await admin.login(await readBody(req)));
       }
-      if(!admin.authorized(adminHeader))return json(res,401,{error:'Unauthorized'});
+      if(!sso&&!admin.authorized(adminHeader))return json(res,401,{error:'Unauthorized'});
       if(req.method==='POST'&&url.pathname==='/api/admin/logout'){
+        if(sso)return json(res,403,{error:'Sign out through the Agent-OS authentication proxy'});
         admin.logout(adminHeader);return json(res,200,{ok:true});
       }
       if(req.method==='POST'&&url.pathname==='/api/admin/password'){
+        if(sso)return json(res,403,{error:'Local password changes require the local recovery login'});
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
         const input=await readBody(req);
         const task=mutation.then(async()=>{
@@ -271,7 +281,7 @@ export async function createGateway({
         if(!Number.isInteger(input?.limit)||input.limit<1||input.limit>128||Object.keys(input).length!==1)fail('Concurrency must be 1–128');
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           await atomicWrite(limitPath,JSON.stringify({limit:input.limit}));
           gate.setLimit(input.limit);return gate.stats();
         });
@@ -281,7 +291,7 @@ export async function createGateway({
       if(rotateId){
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           const old=entries.find(e=>e.id===rotateId&&e.type==='http');
           if(!old)fail('Unknown HTTP connection');
           const accessToken=randomBytes(32).toString('base64url');
@@ -300,7 +310,7 @@ export async function createGateway({
       const input = await readBody(req);
       const task = mutation.then(async () => {
         if (closing) fail('Gateway shutting down');
-        admin.requireAdmin(adminHeader);
+        requireRequestAdmin();
         const old = update ? entries.find(e => e.id === id) : undefined;
         if (update && !old) fail('Unknown connection');
         let accessToken;
