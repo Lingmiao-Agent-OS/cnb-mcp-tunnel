@@ -37,7 +37,7 @@ After applying the isolated template, use:
 
     kubectl -n cnb-tunnel-chatgpt port-forward svc/cnb-mcp-gateway 8082:8082
 
-Open http://127.0.0.1:8082 and enter the admin token. Add test connections. Disable only the test connection to verify isolation. Before migrating an existing Tunnel ID, save and push all old ephemeral workspaces and stop the old deployment; do not run two instances with the same ID.
+Open http://127.0.0.1:8082 and enter the admin token. Docker Compose users can use docker-compose.gateway.yml with a separate .env.gateway (GATEWAY_MASTER_KEY and GATEWAY_ADMIN_TOKEN) and an explicit reviewed CNB_MCP_IMAGE; it binds the admin and HTTP MCP listener to local host only. Add test connections. Disable only the test connection to verify isolation. Before migrating an existing Tunnel ID, save and push all old ephemeral workspaces and stop the old deployment; do not run two instances with the same ID.
 
 ## Test commands
 
@@ -47,7 +47,7 @@ Open http://127.0.0.1:8082 and enter the admin token. Add test connections. Disa
     docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
     docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
 
-The new gateway test uses fake child HTTP health servers, not actual OpenAI/CNB endpoints. Real pinned tunnel-client simultaneous startup, authentic tool discovery, crash recovery and browser screenshot must be verified separately.
+The fake process tests cover supervision and scheduling without real tokens. The offline image also runs test-gateway-real-cli.mjs against the actual pinned CNB CLI plus the native Git proxy through HTTP; only tool discovery, local help and empty workspace listing are invoked. This is not live CNB authorization or OpenAI connectivity. The gateway-browser CI job uses synthetic fixtures and uploads desktop/mobile/dashboard and HTTP form screenshots as gateway-ui-screenshots. Actual distinct tunnel-client connections, live CNB calls and crash recovery still require isolated integration testing.
 
 ## Remaining V2 gates — do not treat this milestone as a complete public gateway
 

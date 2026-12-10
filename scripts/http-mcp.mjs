@@ -4,6 +4,8 @@ import { messages } from './cnb-mcp-proxy.mjs';
 
 const VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25']);
 const DEFAULT_VERSION = '2025-03-26';
+// The image's pinned CNB CLI has an established legacy STDIO baseline.
+const UPSTREAM_VERSION = '2024-11-05';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rpcError = (id, code, message) => ({ jsonrpc:'2.0', id, error:{ code, message } });
 const problem = (status, message) => Object.assign(new Error(message), { status });
@@ -111,7 +113,7 @@ export function createHttpMcp({
         const env = await envFor(entry);
         if(s.revoked || closing) throw problem(401,'Connection disabled or changed');
         s.worker = openWorker(env, launch, timeoutMs);
-        const response = await s.worker.request('initialize',{protocolVersion:DEFAULT_VERSION,capabilities:{},clientInfo:{name:'cnb-mcp-http-gateway',version:'2.0.0-candidate'}});
+        const response = await s.worker.request('initialize',{protocolVersion:UPSTREAM_VERSION,capabilities:{},clientInfo:{name:'cnb-mcp-http-gateway',version:'2.0.0-candidate'}});
         if (response.error || !response.result?.capabilities?.tools) throw new Error('Upstream MCP does not expose tools');
         await s.worker.notify('notifications/initialized');
       } catch(e) {

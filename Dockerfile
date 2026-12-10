@@ -31,13 +31,13 @@ ENV CNB_GIT_WORKSPACE_ROOT=/git-workspaces \
     MCP_STDIO_FAILURE_POLICY=exit
 WORKDIR /home/node
 USER 1000:1000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8080/readyz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8080/readyz || curl -fsS "http://127.0.0.1:${GATEWAY_PORT:-8082}/readyz" || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["run"]
 
 FROM runtime AS offline-test
-COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs /usr/local/bin/
-ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs"]
+COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs scripts/test-gateway-real-cli.mjs /usr/local/bin/
+ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs && node /usr/local/bin/test-gateway-real-cli.mjs"]
 CMD []
 
 FROM runtime AS production

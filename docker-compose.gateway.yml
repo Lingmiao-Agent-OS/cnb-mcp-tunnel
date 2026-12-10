@@ -1,0 +1,16 @@
+# Isolated candidate mode; never reuse an already active Tunnel ID.
+services:
+  cnb-mcp-gateway:
+    image: ${CNB_MCP_IMAGE:?Set a reviewed candidate image}
+    command: [gateway]
+    restart: unless-stopped
+    env_file:
+      - .env.gateway
+    environment:
+      GATEWAY_DATA_DIR: /gateway-data
+    ports:
+      - "127.0.0.1:8082:8082"
+    volumes:
+      - gateway-data:/gateway-data
+volumes:
+  gateway-data:
