@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createAdminAuth } from './admin-auth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
+import { readResourceLimits } from './resource-limits.mjs';
 import { createGate } from './request-gate.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -108,13 +109,24 @@ export async function createGateway({
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
-  launchHttp, httpIdleMs, globalLimit=Number(process.env.GATEWAY_MAX_CONCURRENT_REQUESTS||8),
+  launchHttp, httpIdleMs, globalLimit=Number(process.env.GATEWAY_MAX_CONCURRENT_REQUESTS||32),
+  maxHttpWorkers=Number(process.env.GATEWAY_MAX_HTTP_WORKERS||64),
 } = {}) {
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
-  const endpoint=publicMcpUrl(publicUrl);
+  if(!Number.isInteger(maxHttpWorkers)||maxHttpWorkers<1||maxHttpWorkers>128)throw new Error('GATEWAY_MAX_HTTP_WORKERS must be 1–128');
   const key = Buffer.from(keyHex, 'hex');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
+  const endpointPath=join(root,'public-mcp-url.json');
+  let endpoint,endpointSource;
+  try{
+    const saved=JSON.parse(await fs.readFile(endpointPath,'utf8'));
+    if(!saved||typeof saved!=='object'||Array.isArray(saved)||!Object.hasOwn(saved,'publicMcpUrl'))throw new Error('Invalid saved public MCP URL');
+    endpoint=publicMcpUrl(saved.publicMcpUrl);endpointSource='saved';
+  }catch(e){
+    if(e.code!=='ENOENT')throw e;
+    endpoint=publicMcpUrl(publicUrl);endpointSource=endpoint?'environment':'unset';
+  }
   const path = join(root, 'connections.enc.json');
   let entries;
   try { entries = unseal(key, await fs.readFile(path, 'utf8')); }
@@ -130,7 +142,7 @@ export async function createGateway({
     const digest=Buffer.from(hash(header.slice(7)),'hex');
     return entries.find(e=>e.type==='http'&&e.enabled&&timingSafeEqual(Buffer.from(e.accessHash,'hex'),digest));
   }
-  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize, ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,maxWorkers:maxHttpWorkers, ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
   function event(id, message) {
     logs.unshift({ time: new Date().toISOString(), id, message });
@@ -263,7 +275,23 @@ export async function createGateway({
         mutation=task.catch(()=>{});return json(res,200,await task);
       }
       if (req.method === 'GET' && url.pathname === '/api/overview') {
-        return json(res, 200, { connections: await overview(), logs, processRssBytes: process.memoryUsage().rss, concurrency:gate.stats(), http:http.stats(), publicMcpUrl:endpoint });
+        return json(res, 200, { connections: await overview(), logs, processRssBytes: process.memoryUsage().rss, concurrency:gate.stats(), http:http.stats(), publicMcpUrl:endpoint,publicMcpUrlSource:endpointSource,resources:await readResourceLimits() });
+      }
+      if(req.method==='PATCH'&&url.pathname==='/api/settings/public-url'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!Object.hasOwn(input,'publicMcpUrl')||(input.publicMcpUrl!==null&&typeof input.publicMcpUrl!=='string'))fail('Provide publicMcpUrl as an HTTPS URL or null');
+        let next;
+        try{next=publicMcpUrl(input.publicMcpUrl);}catch{fail('Enter an HTTPS URL ending in /mcp, without credentials, query or fragment');}
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          admin.requireAdmin(adminHeader);
+          await atomicWrite(endpointPath,JSON.stringify({publicMcpUrl:next}));
+          endpoint=next;endpointSource='saved';
+          event('admin','public MCP URL updated');
+          return {publicMcpUrl:endpoint,publicMcpUrlSource:endpointSource};
+        });
+        mutation=task.catch(()=>{});return json(res,200,await task);
       }
       if(req.method==='PATCH'&&url.pathname==='/api/settings'){
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});

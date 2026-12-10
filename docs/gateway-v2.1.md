@@ -10,7 +10,7 @@
 
 ## HTTPS 反向代理
 
-将 Docker Compose 的 GATEWAY_BIND_ADDRESS 保持为 127.0.0.1，并在 .env.gateway 配置 GATEWAY_PUBLIC_MCP_URL=https://你的域名/mcp。后台展示该对外地址。参考 deploy/nginx-mcp.conf.example，在宿主 Nginx 的 http 上下文加载配置，替换域名和受信任证书路径、核对 nginx -t，再 reload。仅 /mcp 对外；/admin、/api、/healthz 不对外转发。需要管理时使用 SSH 端口转发。不要开启未认证的 MCP、把 CNB Token 或 MCP 访问令牌放入 URL、代理日志或源文件。公网服务器建议配合防火墙、OpenAI 官方 mTLS 或按业务实际加 IP 白名单；仅网络限制不能替代每次请求的 Bearer 验证。示例 Nginx 限流为初始值，按负载调整。
+将 Docker Compose 的 GATEWAY_BIND_ADDRESS 保持为 127.0.0.1，并在后台「资源设置 → MCP 对外服务地址」在线保存 HTTPS 地址。GATEWAY_PUBLIC_MCP_URL 仅为首次默认值；后台保存覆盖环境变量，留空保存会清除。未配置时显示当前浏览器 origin + /mcp 作为参考，不代表公网可达。参考 deploy/nginx-mcp.conf.example，在宿主 Nginx 的 http 上下文加载配置，替换域名和受信任证书路径、核对 nginx -t，再 reload。仅 /mcp 对外；/admin、/api、/healthz 不对外转发。需要管理时使用 SSH 端口转发。不要开启未认证的 MCP、把 CNB Token 或 MCP 访问令牌放入 URL、代理日志或源文件。公网服务器建议配合防火墙、OpenAI 官方 mTLS 或按业务实际加 IP 白名单；仅网络限制不能替代每次请求的 Bearer 验证。示例 Nginx 限流为初始值，按负载调整。
 
 管理员在线新增 HTTP 接入，输入名称和 CNB Token，服务端生成独立高熵 MCP 访问密钥。交给使用者的是 HTTPS MCP URL 和 MCP 访问密钥，不是 CNB Token 或管理员密码。每次请求按绑定身份校验权限，停用和重签会使旧 MCP 会话失效。不能仅以 session ID 认证。现有同 UID 进程不是不可信租户的强沙箱，内部可信团队试用。
 

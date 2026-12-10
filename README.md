@@ -17,6 +17,8 @@ docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pul
 
 访问 `http://127.0.0.1:8082/admin`，用户名固定 `admin`，密码为首次配置的 `GATEWAY_ADMIN_PASSWORD`（旧版 `GATEWAY_ADMIN_TOKEN` 可作初始密码）。密码修改后以持久化密码为准，旧环境变量不会恢复密码。远程服务器建议 SSH 端口转发；公网仅使用 Nginx 模板暴露 `/mcp`。详见 [HTTPS 与私有插件](docs/gateway-v2.1.md)。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
 
+资源设置支持在线保存对外 HTTPS MCP URL、调整并发（默认 32，可设 1–128）。Compose 默认限制 4 核、4GiB RAM、无额外 Swap、2048 任务；HTTP Worker 上限默认 64，均可通过 .env.gateway 中对应配置调整。已有后台保存的并发和地址优先于环境变量。未配置公网地址时展示当前访问地址作为参考。参见 [团队部署及扩容](docs/gateway-team-resources.md)。
+
 ## 前置条件
 
 - 在 OpenAI Platform 创建隧道并取得 Tunnel ID、具有该隧道 Read/Use 权限的运行密钥。

@@ -46,6 +46,7 @@ docker push "$remote" >/dev/null
 compose up -d --wait --wait-timeout 90
 first="$(compose ps -q cnb-mcp-gateway)"
 before="$(docker inspect -f '{{.Image}}' "$first")"
+docker inspect "$first" | python3 -c 'import json,sys; h=json.load(sys.stdin)[0]["HostConfig"]; assert h["NanoCpus"]==4000000000,h["NanoCpus"]; assert h["Memory"]==4*1024**3,h["Memory"]; assert h["MemorySwap"]==h["Memory"],h["MemorySwap"]; assert h["PidsLimit"]==2048,h["PidsLimit"]; print("PASS: Compose applied hard CPU, RAM, swap and PID limits")'
 endpoint="http://$(compose port cnb-mcp-gateway 8082)"
 login_admin() {
   local password="$1"
@@ -56,6 +57,9 @@ login_admin() {
 initial_password=compose-offline-test-admin-token-not-a-real-credential
 new_password=compose-updated-admin-password-not-a-real-credential
 auth="Authorization: Bearer $(login_admin "$initial_password")"
+curl -fsS -H "$auth" "$endpoint/api/overview" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert a["concurrency"]["limit"]==32; assert a["http"]["workerLimit"]==64; r=a["resources"]; print("cgroup:",r); assert r and r["source"]=="cgroup-v2"; assert r["cpuLimitCores"]==4 and r["memoryLimitBytes"]==4*1024**3 and r["memorySwapLimitBytes"]==0 and r["pidsLimit"]==2048'
+curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"publicMcpUrl":"https://compose.example.test/mcp"}' "$endpoint/api/settings/public-url" >/dev/null
+curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"limit":48}' "$endpoint/api/settings" >/dev/null
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"type":"http","name":"compose-persistence","cnbToken":"fixture-only","enabled":false}' "$endpoint/api/connections" > "$tmp/created.json"
 python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["id"] and x["accessToken"]' "$tmp/created.json"
 python3 -c 'import json,sys;print(json.dumps({"currentPassword":sys.argv[1],"newPassword":sys.argv[2]}))' "$initial_password" "$new_password" \
@@ -76,8 +80,8 @@ test "$(docker inspect -f '{{.Image}}' "$second")" = "$after_expected"
 endpoint="http://$(compose port cnb-mcp-gateway 8082)"
 auth="Authorization: Bearer $(login_admin "$new_password")"
 curl -fsS -H "$auth" "$endpoint/api/overview" > "$tmp/overview.json"
-python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
-echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data and updated administrator password"
+python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert a["publicMcpUrl"]=="https://compose.example.test/mcp"; assert a["concurrency"]["limit"]==48; assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
+echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data, updated administrator password, public URL and online concurrency"
 
 
 # Use a real TLS-terminating nginx with an isolated, locally trusted cert.
