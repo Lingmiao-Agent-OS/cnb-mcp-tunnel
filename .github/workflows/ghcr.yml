@@ -45,6 +45,8 @@ jobs:
         run: |
           docker build --target offline-test -t cnb-mcp-tunnel:offline-test .
           docker run --rm --network none --memory 256m --memory-swap 256m cnb-mcp-tunnel:offline-test
+      - name: Verify default OAuth discovery from production image
+        run: bash scripts/test-image-oauth-default.sh cnb-mcp-tunnel:ci
       - name: Publish native platform image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

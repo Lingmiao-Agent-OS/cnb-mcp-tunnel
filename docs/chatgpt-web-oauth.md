@@ -4,7 +4,7 @@
 
 1. 更新网关镜像及反向代理配置（见 deploy/nginx-mcp.conf.example）。保留原 .env.gateway、GATEWAY_MASTER_KEY、gateway-data 命名卷。旧 /mcp 和 Tunnel 继续可用。
 2. 管理入口改为 https://你的域名/admin；根路径现在是 MCP，不再是管理页面。默认公网反代仅暴露 MCP 和必要的 OAuth 路由；管理员通过 SSH 端口转发或明确受限的 /admin、/api/* 路由访问。
-3. Agent-OS Docker Compose 部署默认配置可信 HTTPS 根域名 https://cnb-mcp.agent-os.lingmiaoai.com，OAuth 自动启用，无需后台点击启用。优先级：非空后台自定义地址 > GATEWAY_PUBLIC_MCP_URL > GATEWAY_DEFAULT_PUBLIC_MCP_URL。旧 /mcp 地址自动规范化，旧空值自动恢复部署默认；清空自定义地址不会关闭正式部署的 OAuth。其他域名在 .env.gateway 覆盖默认域名。无可信域名的纯本地部署仍不能签发 OAuth 令牌，不信任请求 Host。
+3. Agent-OS 官方生产镜像默认配置可信 HTTPS 根域名 https://cnb-mcp.agent-os.lingmiaoai.com，OAuth 自动启用，无需后台点击启用。优先级：非空后台自定义地址 > GATEWAY_PUBLIC_MCP_URL > GATEWAY_DEFAULT_PUBLIC_MCP_URL。旧 /mcp 地址自动规范化，旧空值自动恢复部署默认；清空自定义地址不会关闭正式部署的 OAuth。其他域名在 .env.gateway 覆盖默认域名。无可信域名的纯本地部署仍不能签发 OAuth 令牌，不信任请求 Host。
 4. 接入管理新增 HTTP MCP 接入，每人绑定自己的 CNB Token，安全分发独立 MCP 访问密钥。
 5. ChatGPT 网页 https://chatgpt.com/plugins → + → 添加自定义 MCP 服务器：填写名称 CNB 和 HTTPS 根域名，选择 OAuth；先重试元数据发现。优先选择 CIMD，也可选择 DCR，均无需手填 client ID/secret。创建并安装插件，第一次授权在本服务的 /oauth/authorize 页面输入 MCP 访问密钥，而不是 CNB Token 或管理员密码。
 6. 授权成功后通过 @CNB 查询可访问的仓库。ChatGPT 自动使用 OAuth access/refresh token；到期、撤销或刷新重放防护触发时需要重新授权。
@@ -55,4 +55,4 @@ scripts/test-compose-gateway.sh：实际 Nginx HTTPS + 测试 CA，通过 DCR、
 
 ## OAuth 默认启用与 404 定位
 
-升级既有 Compose 部署时需要同步新版 docker-compose.gateway.yml（仅拉镜像不会新增环境变量）；保留原 .env.gateway、项目名、数据卷和主密钥。反向代理须将 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/mcp`、`/.well-known/oauth-authorization-server` 精确转发到网关 8082，优先于通用隐藏文件拒绝规则；同时保留 `/`、`/mcp` 和 `/oauth/*` 的既有转发。先 nginx -t 再重载。无需开放管理 API 到公网。容器内 `curl -i http://127.0.0.1:8082/.well-known/oauth-authorization-server` 与公网同路径应均返回 200 JSON，无需密钥。若公网与本地不同，先检查反代、WAF、旧镜像及缓存，不要手填 OAuth 客户端密钥来绕过发现失败。
+官方镜像本身带有 Agent-OS 可信域名默认值。旧 Compose 没有新增域名变量时，普通镜像升级即可启用 OAuth；无需管理员操作或修改 Compose。若部署显式把 GATEWAY_DEFAULT_PUBLIC_MCP_URL 设为空（纯本地模式）或指向其他域名，仍尊重该配置。其他安装应覆盖为自己的可信域名，或构建时设置 GATEWAY_IMAGE_PUBLIC_MCP_URL。保留原 .env.gateway、项目名、数据卷和主密钥。反向代理须将 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/mcp`、`/.well-known/oauth-authorization-server` 精确转发到网关 8082，优先于通用隐藏文件拒绝规则；同时保留 `/`、`/mcp` 和 `/oauth/*` 的既有转发。先 nginx -t 再重载。无需开放管理 API 到公网。容器内 `curl -i http://127.0.0.1:8082/.well-known/oauth-authorization-server` 与公网同路径应均返回 200 JSON，无需密钥。若公网与本地不同，先检查反代、WAF、旧镜像及缓存，不要手填 OAuth 客户端密钥来绕过发现失败。

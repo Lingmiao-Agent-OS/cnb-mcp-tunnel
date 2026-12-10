@@ -44,6 +44,7 @@ jobs:
         run: |
           docker build --target production -t cnb-mcp-tunnel:ci .
           python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 256
+          bash scripts/test-image-oauth-default.sh cnb-mcp-tunnel:ci
       - name: Verify Compose latest update and persistent volume
         run: bash scripts/test-compose-gateway.sh cnb-mcp-tunnel:ci
   gateway-browser:

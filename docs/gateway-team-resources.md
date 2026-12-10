@@ -2,7 +2,7 @@
 
 ## 服务地址
 
-Agent-OS Compose 正式部署默认使用可信 HTTPS 地址 `https://cnb-mcp.agent-os.lingmiaoai.com`，自动启用 ChatGPT OAuth。其他安装使用 `.env.gateway` 中 `GATEWAY_DEFAULT_PUBLIC_MCP_URL` 指定自己的可信地址（空值用于纯本地部署）。运行概览 → 接入服务 → 修改地址可按需覆盖。优先级为非空后台保存值、GATEWAY_PUBLIC_MCP_URL、部署默认地址；留空恢复部署默认，不禁用正式部署的 OAuth。旧 /mcp 地址规范化为根域名。仅当实际 issuer 变化时撤销旧 OAuth 授权。无可信配置时显示当前浏览器 origin 作为参考，不信任 Host 头。配置不修改 Nginx、DNS、TLS 或实际监听端口。
+Agent-OS 官方镜像默认使用可信 HTTPS 地址（旧 Compose 文件无需新增配置） `https://cnb-mcp.agent-os.lingmiaoai.com`，自动启用 ChatGPT OAuth。其他安装使用 `.env.gateway` 中 `GATEWAY_DEFAULT_PUBLIC_MCP_URL` 指定自己的可信地址（空值用于纯本地部署）。运行概览 → 接入服务 → 修改地址可按需覆盖。优先级为非空后台保存值、GATEWAY_PUBLIC_MCP_URL、部署默认地址；留空恢复部署默认，不禁用正式部署的 OAuth。旧 /mcp 地址规范化为根域名。仅当实际 issuer 变化时撤销旧 OAuth 授权。无可信配置时显示当前浏览器 origin 作为参考，不信任 Host 头。配置不修改 Nginx、DNS、TLS 或实际监听端口。
 
 ## 调度
 
