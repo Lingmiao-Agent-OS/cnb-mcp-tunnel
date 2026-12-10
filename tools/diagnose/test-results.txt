@@ -1,0 +1,31 @@
+CNB diagnose V1.1 — repository integration offline regression evidence
+Baseline source SHA: 758d4a9c9c137e2362bf4d3eb1d1576da3d4a867
+Python 3.13.5; Node v22.16.0; Git 2.47.3.
+Command: python3 -m unittest discover -s tests -v (from tools/diagnose)
+Single-file packaging: regenerated script SHA256 matches original V1.1 delivery.
+Syntax: Python compile and Node --check passed.
+No real K3s, CNB API, proxy or OpenAI control-plane access. Local Git repositories and mock kubectl/curl/MCP protocol only.
+
+test_cgroup_oom_and_limits (test_diagnose.EvidenceTests.test_cgroup_oom_and_limits) ... ok
+test_direct_failure_with_working_configured_proxy (test_diagnose.EvidenceTests.test_direct_failure_with_working_configured_proxy) ... ok
+test_missing_or_unconfirmed_remote_blocks_restart (test_diagnose.EvidenceTests.test_missing_or_unconfirmed_remote_blocks_restart) ... ok
+test_published_image_digest (test_diagnose.EvidenceTests.test_published_image_digest) ... ok
+test_full_cli_fixture (test_diagnose.HostTests.test_full_cli_fixture) ... ok
+test_memory_quantity (test_diagnose.HostTests.test_memory_quantity) ... ok
+test_no_exec_and_forbidden (test_diagnose.HostTests.test_no_exec_and_forbidden) ... ok
+test_smoke_missing_tools (test_diagnose.HostTests.test_smoke_missing_tools) ... ok
+test_smoke_protocol_and_pagination (test_diagnose.HostTests.test_smoke_protocol_and_pagination) ... ok
+test_detached_head_requires_advertised_tip (test_diagnose.ProbeTests.test_detached_head_requires_advertised_tip) ... ok
+test_dirty_ignored_untracked_and_read_only (test_diagnose.ProbeTests.test_dirty_ignored_untracked_and_read_only) ... ok
+test_hidden_index_flag_blocks (test_diagnose.ProbeTests.test_hidden_index_flag_blocks) ... ok
+test_live_ref_exact_and_all_local_branches (test_diagnose.ProbeTests.test_live_ref_exact_and_all_local_branches) ... ok
+test_mcp_and_proxy_redaction (test_diagnose.ProbeTests.test_mcp_and_proxy_redaction) ... ok
+test_nonstandard_git_config_blocks (test_diagnose.ProbeTests.test_nonstandard_git_config_blocks) ... ok
+test_unknown_layout_blocks (test_diagnose.ProbeTests.test_unknown_layout_blocks) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 124.862s
+
+OK
+
+Earlier downloadable V1.1 package: 16/16 unique PASS observed across initial suite and individual retests after tool timeout. This integration run completed the full suite in one process. The earlier image smoke and native Git CI logs are separate evidence (CI-EVIDENCE.md).

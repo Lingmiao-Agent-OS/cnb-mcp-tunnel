@@ -1,4 +1,4 @@
-# CNB MCP Gateway V2 — milestone 2 candidate
+# CNB MCP Gateway V2 — internal test release
 
 This milestone adds a single-Pod supervisor for independent STDIO tunnels and a small built-in admin UI. No extra CNB repository allowlist or role layer is introduced. CNB Token remains the remote authorization boundary; existing native Git safeguards are unchanged.
 
@@ -37,7 +37,31 @@ After applying the isolated template, use:
 
     kubectl -n cnb-tunnel-chatgpt port-forward svc/cnb-mcp-gateway 8082:8082
 
-Open http://127.0.0.1:8082 and enter the admin token. Docker Compose users can use docker-compose.gateway.yml with a separate .env.gateway (GATEWAY_MASTER_KEY and GATEWAY_ADMIN_TOKEN) and an explicit reviewed CNB_MCP_IMAGE; it binds the admin and HTTP MCP listener to local host only. Add test connections. Disable only the test connection to verify isolation. Before migrating an existing Tunnel ID, save and push all old ephemeral workspaces and stop the old deployment; do not run two instances with the same ID.
+Open http://127.0.0.1:8082 and enter the admin token. Docker Compose users should follow the installation section below; the default bind address is loopback. Add test connections. Disable only the test connection to verify isolation. Before migrating an existing Tunnel ID, save and push all old ephemeral workspaces and stop the old deployment; do not run two instances with the same ID.
+
+## Docker Compose 安装与升级
+
+使用 Docker Compose V2 插件，默认 GHCR 镜像 ghcr.io/ripotala2024/cnb-mcp-tunnel:latest，AMD64/ARM64 均由发布流水线测试后才更新 manifest。若仓库包非公开，需要先登录 GHCR；不把仓库访问令牌写进 Compose 文件。仅用于独立内部测试，不能与旧部署使用同一个 Tunnel ID。
+
+首次安装：
+
+    cp .env.gateway.example .env.gateway
+    chmod 600 .env.gateway
+    # Generate two independent keys with openssl rand -hex 32 and edit .env.gateway once.
+    docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
+    docker compose --env-file .env.gateway -f docker-compose.gateway.yml ps
+
+管理后台默认 http://127.0.0.1:8082，MCP 地址 http://127.0.0.1:8082/mcp。远端测试机用 SSH 本地端口转发，或通过可信内网的 TLS 反向代理访问；公网不要暴露管理页面。配置项 GATEWAY_BIND_ADDRESS、GATEWAY_PUBLISH_PORT、GATEWAY_CPUS、GATEWAY_MEMORY_LIMIT 可在 .env.gateway 内修改并使用 --env-file 参数。默认 4 CPU / 2GiB 内存，未承诺真实多 Tunnel 满载能力。
+
+以后更新（确认没有运行中的写操作，已保存工作并备份命名卷和原始主密钥）：
+
+    docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
+    docker compose --env-file .env.gateway -f docker-compose.gateway.yml ps
+    docker compose --env-file .env.gateway -f docker-compose.gateway.yml logs --tail 100
+
+pull_policy: always 确保每次 compose up 都检查仓库标签，镜像变化时 Compose 重建容器；restart/宿主自动重启不等于拉取新镜像。更新失败不能视为部署成功，检查 ps 与日志。无需 down 或删除数据卷；不要使用 down -v。Compose 项目名和 gateway-data 命名卷须保持一致，避免启动两个网关共享同一卷。停止后备份卷并备份主密钥，升级时原样保留 GATEWAY_MASTER_KEY，否则加密配置无法解密。HTTP 会话需重新初始化，工作区 ID 和已保存元数据应保持。对正在运行的工具调用不承诺无中断更新，禁止无人值守强制重启。
+
+回滚：先备份并确认数据格式兼容，设 CNB_MCP_IMAGE 为已验收的完整镜像名及 sha-<完整 SHA> 标签或 digest，再使用同一 up 命令。不要用旧 V1 容器读取 V2 数据。对于旧单 Tunnel compose，默认镜像也改成 GHCR latest，但重启/升级前依然必须保存并推送临时 Git 工作区。
 
 ## Test commands
 
@@ -58,4 +82,4 @@ The fake process tests cover supervision and scheduling without real tokens. The
 - Same-UID subprocesses and a shared PVC are not a strong sandbox for mutually untrusted tenants. Only use trusted internal-team credentials. Local cached work does not automatically reflect a remote permission revocation; treat access disablement and credential rotation as identity boundaries. Encryption does not protect credentials from a compromised running gateway. Gateway mode requires a single writer and Recreate; no HPA or replica sharing.
 - Admin TLS / network controls and security review before production. The bundled service is private, not a public MCP endpoint.
 
-This PR is a candidate, not a production rollout. No changes to existing deployments or live credentials.
+This release is for isolated internal testing, not a production rollout. No changes to existing deployments or live credentials.

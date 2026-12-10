@@ -4,6 +4,8 @@ on:
     paths:
       - scripts/**
       - Dockerfile
+      - docker-compose*.yml
+      - .env.gateway.example
       - .github/workflows/workspace-tests.yml
   workflow_dispatch:
 permissions:
@@ -34,6 +36,8 @@ jobs:
         run: |
           docker build --target production -t cnb-mcp-tunnel:ci .
           python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 256
+      - name: Verify Compose latest update and persistent volume
+        run: bash scripts/test-compose-gateway.sh cnb-mcp-tunnel:ci
   gateway-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

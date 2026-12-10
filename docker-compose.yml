@@ -1,6 +1,7 @@
 services:
   cnb-mcp:
-    image: ${CNB_MCP_IMAGE:-cnb-mcp-tunnel:1.0.0}
+    image: ${CNB_MCP_IMAGE:-ghcr.io/ripotala2024/cnb-mcp-tunnel:latest}
+    pull_policy: always
     restart: unless-stopped
     env_file:
       - .env

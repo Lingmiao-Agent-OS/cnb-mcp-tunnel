@@ -1,0 +1,32 @@
+name: Read-only diagnosis regression
+on:
+  pull_request:
+    paths:
+      - tools/diagnose/**
+      - .github/workflows/diagnose-tests.yml
+  push:
+    branches: [main]
+    paths:
+      - tools/diagnose/**
+      - .github/workflows/diagnose-tests.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify single-file packaging and syntax
+        run: |
+          python3 tools/diagnose/source/package.py
+          git diff --exit-code -- tools/diagnose/cnb-tunnel-diagnose.py
+          python3 -m py_compile tools/diagnose/cnb-tunnel-diagnose.py
+          node --check tools/diagnose/source/pod-probe.js
+      - name: Offline regression (mock kubectl and network, real local Git)
+        working-directory: tools/diagnose
+        run: python3 -m unittest discover -s tests -v
