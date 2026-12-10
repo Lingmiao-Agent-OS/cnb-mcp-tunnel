@@ -69,6 +69,7 @@ echo "PASS: legacy Compose with no OAuth domain setting inherits both discovery 
 curl -fsS -H "$auth" "$endpoint/api/overview" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert a["concurrency"]["limit"]==32; assert a["http"]["workerLimit"]==64; r=a["resources"]; print("cgroup:",r); assert r and r["source"]=="cgroup-v2"; assert r["cpuLimitCores"]==4 and r["memoryLimitBytes"]==4*1024**3 and r["memorySwapLimitBytes"]==0 and r["pidsLimit"]==2048'
 curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"publicMcpUrl":"https://compose.example.test/mcp"}' "$endpoint/api/settings/public-url" >/dev/null
 curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"limit":48}' "$endpoint/api/settings" >/dev/null
+curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"perAccount":512,"global":4096}' "$endpoint/api/settings/sessions" >/dev/null
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d '{"type":"http","name":"compose-persistence","cnbToken":"fixture-only","enabled":false}' "$endpoint/api/connections" > "$tmp/created.json"
 python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["id"] and x["accessToken"]' "$tmp/created.json"
 python3 -c 'import json,sys;print(json.dumps({"currentPassword":sys.argv[1],"newPassword":sys.argv[2]}))' "$initial_password" "$new_password" \
@@ -89,7 +90,7 @@ test "$(docker inspect -f '{{.Image}}' "$second")" = "$after_expected"
 endpoint="http://$(compose port cnb-mcp-gateway 8082)"
 auth="Authorization: Bearer $(login_admin "$new_password")"
 curl -fsS -H "$auth" "$endpoint/api/overview" > "$tmp/overview.json"
-python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert a["publicMcpUrl"]=="https://compose.example.test"; assert a["concurrency"]["limit"]==48; assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
+python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert a["publicMcpUrl"]=="https://compose.example.test"; assert a["concurrency"]["limit"]==48; assert a["http"]["accountSessionLimit"]==512 and a["http"]["sessionLimit"]==4096; assert len(a["connections"])==1; assert a["connections"][0]["id"]==b["id"]; assert a["connections"][0]["enabled"] is False; assert "accessToken" not in json.dumps(a)' "$tmp/overview.json" "$tmp/created.json"
 echo "PASS: Compose pull_policy always retrieved changed latest from local registry, recreated gateway and retained encrypted connection data, updated administrator password, public URL and online concurrency"
 
 

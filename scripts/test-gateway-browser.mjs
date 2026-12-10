@@ -163,6 +163,9 @@ try{
     await page.getByRole('row').filter({hasText:name}).waitFor();
   }
   await addHttp('CloudCLI 测试接入');await addHttp('Agent OS 测试接入');
+  const cloudSession=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'}).locator('[data-label="HTTP 会话"]');
+  assert((await cloudSession.innerText()).includes('0 / 256 会话'));
+  assert((await cloudSession.innerText()).includes('活跃 0'));assert((await cloudSession.innerText()).includes('过期 0'));assert((await cloudSession.innerText()).includes('拒绝 0'));
   // All dangerous operations use the same custom confirmation component.
   const cloud=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'});
   const rotate=cloud.getByRole('button',{name:'重签访问令牌',exact:true});
@@ -227,10 +230,21 @@ try{
   await tab('overview');await snap('04-overview-desktop');
   await tab('resources');await page.locator('#limit').fill('48');await page.locator('#limit-form button').click();
   await page.waitForFunction(()=>document.querySelector('#gate-state').textContent.includes('/ 48'));await snap('07-resources-desktop');assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
+  assert.equal(await page.locator('#session-account-limit').inputValue(),'256');assert.equal(await page.locator('#session-global-limit').inputValue(),'2048');
+  await page.locator('#session-account-limit').fill('512');await page.locator('#session-global-limit').fill('100');
+  await page.locator('#session-limit-form button').click();
+  await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('不得小于'));
+  await page.locator('#session-global-limit').fill('4096');await page.locator('#session-limit-form button').click();
+  await page.waitForFunction(()=>document.querySelector('#session-total').textContent.includes('4,096'));
+  assert.equal(await page.locator('#session-account-limit').inputValue(),'512');
+  assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
+  await snap('22-session-resources-desktop');
+  await tab('connections');assert((await cloudSession.innerText()).includes('0 / 512 会话'));
   await tab('logs');assert((await page.locator('#logs .log-entry').count())>0);await snap('08-logs-desktop');
   await page.locator('#log-search').fill('no-match');assert(await page.locator('#logs .empty').isVisible());await page.locator('#log-search').fill('');
   await tab('settings');await snap('09-settings-desktop');
   await page.setViewportSize({width:390,height:844});
+  await tab('resources');await noOverflow();await snap('23-session-resources-mobile');
   await tab('overview');await snap('10-overview-mobile');
   await page.locator('#edit-endpoint').click();await noOverflow();await snap('15-endpoint-editor-mobile');await page.locator('#cancel-endpoint').click();
   await tab('connections');await snap('11-connections-mobile');

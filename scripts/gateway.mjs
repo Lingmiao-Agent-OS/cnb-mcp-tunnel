@@ -6,6 +6,7 @@ import { publicMcpUrl } from './public-mcp-url.mjs';
 import { readResourceLimits } from './resource-limits.mjs';
 import { createGate } from './request-gate.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
+import { DEFAULT_SESSION_LIMITS,validateSessionLimits } from './http-session-store.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
@@ -115,7 +116,7 @@ export async function createGateway({
   restartMs = 3000,
   launchHttp, httpIdleMs, globalLimit=Number(process.env.GATEWAY_MAX_CONCURRENT_REQUESTS||32),
   maxHttpWorkers=Number(process.env.GATEWAY_MAX_HTTP_WORKERS||64),
-  fetchOAuthMetadata, oauthNow,
+  fetchOAuthMetadata, oauthNow,httpSessionNow,
 } = {}) {
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
@@ -146,6 +147,10 @@ export async function createGateway({
   const slots = new Map(), logs = [];
   const limitPath=join(root,'concurrency.json');
   try { globalLimit=JSON.parse(await fs.readFile(limitPath,'utf8')).limit; } catch(e){if(e.code!=='ENOENT')throw e;}
+  const sessionLimitPath=join(root,'session-limits.json');
+  let sessionLimits=DEFAULT_SESSION_LIMITS;
+  try{sessionLimits=validateSessionLimits(JSON.parse(await fs.readFile(sessionLimitPath,'utf8')));}
+  catch(e){if(e.code!=='ENOENT')throw e;}
   const hash=value=>createHash('sha256').update(value).digest('hex');
   function authenticateKey(value){
     if(typeof value!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(value))return null;
@@ -160,7 +165,7 @@ export async function createGateway({
     const value=header.slice(7);
     return authenticateKey(value)||oauth.verify(value,path);
   }
-  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers, ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
   function event(id, message) {
     logs.unshift({ time: new Date().toISOString(), id, message });
@@ -324,6 +329,21 @@ export async function createGateway({
           endpoint=next||deploymentUrl;endpointSource=next?'saved':deploymentSource;oauth.sync();
           event('admin','public MCP URL updated');
           return {publicMcpUrl:endpoint,publicMcpUrlSource:endpointSource};
+        });
+        mutation=task.catch(()=>{});return json(res,200,await task);
+      }
+      if(req.method==='PATCH'&&url.pathname==='/api/settings/sessions'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        let next;
+        try{next=validateSessionLimits(input);}catch(e){fail(e.message);}
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          admin.requireAdmin(adminHeader);
+          await atomicWrite(sessionLimitPath,JSON.stringify(next));
+          const effective=http.setSessionLimits(next);
+          event('admin','HTTP session limits updated');
+          return effective;
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
       }
