@@ -1,0 +1,33 @@
+# Agent-OS admin SSO (candidate)
+
+Opt-in per-request administrator authentication behind a dedicated OAuth2 Proxy
+and trusted TLS reverse proxy. The IdP is Agent-OS Keycloak. OAuth2 Proxy MUST
+enforce the CNB administrator realm role; a successful generic login is not
+enough. This is not MCP OAuth, and /mcp continues to accept only the existing
+MCP bearer credentials.
+
+- Set GATEWAY_SSO_PROXY_KEY to a new independent 32-byte random hex secret and
+  GATEWAY_SSO_ORIGIN to the exact HTTPS admin origin (no trailing slash).
+- Keep the gateway listener private. The reverse proxy overwrites
+  X-Agent-OS-Admin-Key and X-Agent-OS-Admin-User only after a successful
+  role-checked auth_request, strips Authorization on the SSO admin host,
+  and MUST NOT forward either identity header to the MCP host. No shared
+  secret in public requests or responses. For remote gateways use a private
+  TLS-verified or VPN path. Preserve X-Agent-OS-CSRF from the browser;
+  all writes require the exact Origin. Deny unknown admin hostnames.
+- /api/admin/session returns {sso:true} only for an authorized proxy request.
+  The browser never gets an admin bearer from this path. Each subsequent
+  call is authenticated at the proxy. Password changes are disabled in SSO
+  mode; local password login stays available over SSH port forward.
+- /oauth2/sign_out?rd=/signed-out must be served by the proxy. It clears the
+  proxy session; this is not immediate global logout. Keep proxy cookie TTL
+  short, disable users centrally and revoke sessions where needed. Octop
+  retains its own session semantics.
+- Public MCP endpoint: only exact /mcp, strip all Agent-OS identity headers,
+  forward Authorization unchanged. Never route this through OAuth2 Proxy.
+- Before enabling production, run offline test-admin-auth.mjs and isolated
+  browser tests: allowed user, denied ordinary user, wrong key, spoofed
+  headers, CSRF, expired/revoked session, direct MCP, recovery password and
+  OAuth proxy unavailable. Never replace a live Tunnel or delete data.
+
+No production deployment changes in this candidate.
