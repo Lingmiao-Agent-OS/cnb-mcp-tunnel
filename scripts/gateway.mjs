@@ -6,7 +6,7 @@ import { publicMcpUrl } from './public-mcp-url.mjs';
 import { readResourceLimits } from './resource-limits.mjs';
 import { createGate } from './request-gate.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
-import { DEFAULT_SESSION_LIMITS,validateSessionLimits } from './http-session-store.mjs';
+import { DEFAULT_SESSION_LIMITS,validateSessionLimits,DEFAULT_SESSION_RECOVERY,validateSessionRecovery,SESSION_STATES,SESSION_SORTS } from './http-session-store.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
@@ -151,7 +151,41 @@ export async function createGateway({
   let sessionLimits=DEFAULT_SESSION_LIMITS;
   try{sessionLimits=validateSessionLimits(JSON.parse(await fs.readFile(sessionLimitPath,'utf8')));}
   catch(e){if(e.code!=='ENOENT')throw e;}
+  const recoveryPath=join(root,'session-recovery.json');
+  let sessionRecovery=DEFAULT_SESSION_RECOVERY;
+  try{sessionRecovery=validateSessionRecovery(JSON.parse(await fs.readFile(recoveryPath,'utf8')));}
+  catch(e){if(e.code!=='ENOENT')throw e;}
   const hash=value=>createHash('sha256').update(value).digest('hex');
+  const sessionClock=httpSessionNow||Date.now,previews=new Map();
+  const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+  function validateAccount(id){
+    if(!uuid(id)||!entries.some(e=>e.id===id&&e.type==='http'))fail('Unknown HTTP connection');
+    return id;
+  }
+  function sessionQuery(params){
+    const allowed=['accountId','status','sort','offset','limit','createdWithin','activityWithin'];
+    for(const key of params.keys())if(!allowed.includes(key)||params.getAll(key).length!==1)fail('Invalid session query');
+    const accountId=params.get('accountId')||'',status=params.get('status')||'',sort=params.get('sort')||'active';
+    if(accountId)validateAccount(accountId);
+    if(status&&!['active',...SESSION_STATES].includes(status)||!SESSION_SORTS.includes(sort))fail('Invalid session filter');
+    const integer=(key,fallback,min,max)=>{
+      const raw=params.get(key);if(raw===null)return fallback;
+      if(!/^\d{1,8}$/.test(raw)||Number(raw)<min||Number(raw)>max)fail('Invalid session query range');
+      return Number(raw);
+    };
+    return {accountId,status,sort,offset:integer('offset',0,0,32768),limit:integer('limit',25,1,100),createdWithin:integer('createdWithin',0,0,2592000),activityWithin:integer('activityWithin',0,0,2592000)};
+  }
+  function reclaimQuery(input){
+    if(!input||typeof input!=='object'||Array.isArray(input))fail('Invalid reclaim scope');
+    if(input.scope==='all'&&Object.keys(input).length===1)return {scope:'all'};
+    if(input.scope==='account'&&Object.keys(input).length===2)return {scope:'account',accountId:validateAccount(input.accountId)};
+    if(input.scope==='selected'&&Object.keys(input).length===2&&Array.isArray(input.ids)&&input.ids.length>=1&&input.ids.length<=100&&input.ids.every(uuid)&&new Set(input.ids).size===input.ids.length)return {scope:'selected',ids:input.ids};
+    fail('Invalid reclaim scope or selection');
+  }
+  function prunePreviews(){
+    const t=sessionClock();
+    for(const [id,p] of previews)if(p.expires<=t)previews.delete(id);
+  }
   function authenticateKey(value){
     if(typeof value!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(value))return null;
     const digest=Buffer.from(hash(value),'hex');
@@ -165,7 +199,7 @@ export async function createGateway({
     const value=header.slice(7);
     return authenticateKey(value)||oauth.verify(value,path);
   }
-  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,sessionRecovery,onSessionReclaim:(kind,n)=>event('admin','HTTP 会话'+(kind==='expired'?'过期回收':'容量回收')+'：'+n+' 条'),...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
   function event(id, message) {
     logs.unshift({ time: new Date().toISOString(), id, message });
@@ -332,6 +366,56 @@ export async function createGateway({
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
       }
+      if(req.method==='GET'&&url.pathname==='/api/sessions'){
+        return json(res,200,http.listSessions(sessionQuery(url.searchParams)));
+      }
+      if(req.method==='POST'&&url.pathname==='/api/sessions/reclaim/preview'){
+        if(closing)return json(res,503,{error:'Gateway shutting down'});
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const query=reclaimQuery(await readBody(req));
+        admin.requireAdmin(adminHeader);
+        const owner=hash(adminHeader);prunePreviews();
+        for(const [id,p] of previews)if(p.owner===owner)previews.delete(id);
+        const {plan,...summary}=http.previewReclaim(query);
+        if(!plan.length)return json(res,200,{...summary,previewId:null,expiresInSeconds:120});
+        if(previews.size>=8)return json(res,429,{error:'Too many active reclaim previews; retry later'});
+        const previewId=randomUUID();
+        previews.set(previewId,{owner,expires:sessionClock()+120000,scope:query.scope,accountId:query.accountId,plan});
+        return json(res,200,{...summary,previewId,expiresInSeconds:120});
+      }
+      if(req.method==='POST'&&url.pathname==='/api/sessions/reclaim'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!uuid(input.previewId))fail('Invalid reclaim preview');
+        const task=mutation.then(()=>{
+          if(closing)fail('Gateway shutting down');
+          admin.requireAdmin(adminHeader);prunePreviews();
+          const p=previews.get(input.previewId);
+          if(!p||p.owner!==hash(adminHeader))return {expired:true};
+          previews.delete(input.previewId);
+          const result=http.reclaimSessions(p.plan);
+          const skipped=result.previewCount-result.reclaimed;
+          event(p.accountId||'admin','HTTP 会话手动回收：'+result.reclaimed+' 条，跳过 '+skipped+' 条（'+({all:'全部空闲',account:'按账号',selected:'所选'}[p.scope])+'）');
+          return result;
+        });
+        mutation=task.catch(()=>{});
+        const result=await task;
+        return result.expired?json(res,409,{error:'回收预览已失效，请重新预览'}):json(res,200,result);
+      }
+      if(req.method==='PATCH'&&url.pathname==='/api/settings/session-recovery'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);let next;
+        try{next=validateSessionRecovery(input);}catch(e){fail(e.message);}
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          admin.requireAdmin(adminHeader);
+          await atomicWrite(recoveryPath,JSON.stringify(next));
+          const effective=http.setSessionRecovery(next);
+          event('admin','HTTP session recovery updated');
+          return effective;
+        });
+        mutation=task.catch(()=>{});return json(res,200,await task);
+      }
       if(req.method==='PATCH'&&url.pathname==='/api/settings/sessions'){
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
         const input=await readBody(req);
@@ -420,7 +504,7 @@ export async function createGateway({
     async close() {
       closing = true;
       await mutation;
-      admin.close();
+      admin.close();previews.clear();
       await Promise.all([...slots.keys()].map(stop));
       await http.close();
       await gate.close();

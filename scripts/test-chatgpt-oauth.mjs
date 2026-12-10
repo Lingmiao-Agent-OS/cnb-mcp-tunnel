@@ -162,6 +162,14 @@ try{
   assert.equal(ra.result.content[0].text,'fixture-alpha');assert.equal(rb.result.content[0].text,'fixture-beta');
   assert.notEqual(launched[0].root,launched[1].root);
   assert.equal((await mcp(tb.access_token,sa,rpc('tools/list'))).status,404);
+  const mp=await admin('/api/sessions/reclaim/preview','POST',{scope:'account',accountId:a.id});
+  assert.equal(mp.status,200);const preview=await mp.json();assert.equal(preview.eligible,1);
+  const mr=await admin('/api/sessions/reclaim','POST',{previewId:preview.previewId});assert.equal(mr.status,200);assert.equal((await mr.json()).reclaimed,1);
+  assert.equal((await mcp(ta.access_token,sa,rpc('tools/list'))).status,404);
+  const recovered=await initialize(ta.access_token);
+  assert.equal((await mcp(ta.access_token,recovered,rpc('tools/list'))).status,200);
+  assert.equal((await mcp(tb.access_token,sb,rpc('tools/list'))).status,200);
+  assert.equal(launched.length,2,'manual session reclaim does not revoke OAuth grants or recreate workers');
   assert.equal((await mcp(ta.access_token,null,init,'/mcp')).status,401,'root resource token must not be accepted by alias');
   assert.equal((await admin('/api/overview','GET',undefined,ta.access_token)).status,401);
   assert.equal((await mcp(adminToken,null,init)).status,401);

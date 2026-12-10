@@ -155,14 +155,14 @@ try{
     await page.locator('#name').fill(name);await page.locator('#cnb').fill('synthetic-cnb-'+name);
     await page.locator('#save-entry').click();
     await page.locator('#issued').waitFor({state:'visible'});
-    assert.equal((await page.locator('#issued-token').inputValue()).length,43);
+    const issuedKey=await page.locator('#issued-token').inputValue();assert.equal(issuedKey.length,43);
     assert.equal(await page.locator('#mcp-url').textContent(),'https://cnb-mcp.example.test');
     await page.keyboard.press('Escape');assert(await page.locator('#issued').isVisible(),'one-time credentials should not close accidentally');
     await page.locator('#hide-issued').click();
     assert.equal(await page.locator('#issued-token').inputValue(),'');
-    await page.getByRole('row').filter({hasText:name}).waitFor();
+    await page.getByRole('row').filter({hasText:name}).waitFor();return issuedKey;
   }
-  await addHttp('CloudCLI 测试接入');await addHttp('Agent OS 测试接入');
+  await addHttp('CloudCLI 测试接入');const agentKey=await addHttp('Agent OS 测试接入');
   const cloudSession=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'}).locator('[data-label="HTTP 会话"]');
   assert((await cloudSession.innerText()).includes('0 / 256 会话'));
   assert((await cloudSession.innerText()).includes('活跃 0'));assert((await cloudSession.innerText()).includes('过期 0'));assert((await cloudSession.innerText()).includes('拒绝 0'));
@@ -230,6 +230,8 @@ try{
   await tab('overview');await snap('04-overview-desktop');
   await tab('resources');await page.locator('#limit').fill('48');await page.locator('#limit-form button').click();
   await page.waitForFunction(()=>document.querySelector('#gate-state').textContent.includes('/ 48'));await snap('07-resources-desktop');assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
+  assert.equal(await page.locator('#panel-resources #session-limit-form').count(),0);
+  await tab('sessions');
   assert.equal(await page.locator('#session-account-limit').inputValue(),'256');assert.equal(await page.locator('#session-global-limit').inputValue(),'2048');
   await page.locator('#session-account-limit').fill('512');await page.locator('#session-global-limit').fill('100');
   await page.locator('#session-limit-form button').click();
@@ -238,13 +240,57 @@ try{
   await page.waitForFunction(()=>document.querySelector('#session-total').textContent.includes('4,096'));
   assert.equal(await page.locator('#session-account-limit').inputValue(),'512');
   assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
-  await snap('22-session-resources-desktop');
+  assert.equal(await page.locator('#session-idle-minutes').inputValue(),'30');assert.equal(await page.locator('#session-init-seconds').inputValue(),'60');
+  await page.locator('#session-auto-enabled').uncheck();assert(await page.locator('#session-sweep-seconds').isDisabled());
+  await page.locator('#session-idle-minutes').fill('20');await page.locator('#session-init-seconds').fill('90');
+  await page.locator('#session-recovery-form button').click();
+  await page.waitForFunction(()=>document.querySelector('#session-policy').textContent.includes('定时回收：关闭'));
+  await page.locator('#session-auto-enabled').check();await page.locator('#session-sweep-seconds').fill('15');
+  await page.locator('#session-recovery-form button').click();
+  await page.waitForFunction(()=>document.querySelector('#session-policy').textContent.includes('每 15 秒巡检'));
+  async function makeSession(complete=true){
+    const url='http://127.0.0.1:'+gateway.server.address().port+'/';
+    const headers={Authorization:'Bearer '+agentKey,Accept:'application/json, text/event-stream','Content-Type':'application/json'};
+    const r=await fetch(url,{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'fixture',version:'1'}}})});
+    assert.equal(r.status,200);const id=r.headers.get('mcp-session-id');assert(id);await r.json();
+    if(complete){const n=await fetch(url,{method:'POST',headers:{...headers,'Mcp-Session-Id':id,'Mcp-Protocol-Version':'2025-03-26'},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});assert.equal(n.status,202);}
+  }
+  await makeSession();await makeSession();await makeSession();await makeSession(false);
+  await page.locator('#refresh-sessions').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===4);
+  assert.equal(await page.locator('#session-idle').textContent(),'3');
+  assert.equal(await page.locator('#session-initializing').textContent(),'1');
+  await snap('22-session-management-desktop');
+  await page.locator('#session-filter-account').selectOption({label:'Agent OS 测试接入'});
+  await page.locator('#session-filter-state').selectOption('idle');
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===3);
+  await page.locator('#session-rows tr').first().getByRole('button',{name:'回收',exact:true}).click();
+  await page.locator('#confirm-dialog').waitFor({state:'visible'});assert((await page.locator('#confirm-description').textContent()).includes('预计回收 1 条'));
+  await snap('24-session-reclaim-confirm');
+  await page.locator('#confirm-cancel').click();await page.locator('#confirm-dialog').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#session-rows tr').count(),3);
+  await page.locator('#session-rows tr').first().getByRole('button',{name:'回收',exact:true}).click();await page.locator('#confirm-submit').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===2);
+  await page.locator('#session-select-page').click();assert((await page.locator('#session-selected-count').textContent()).includes('已选 2 条'));
+  await page.locator('#session-reclaim-selected').click();await page.locator('#confirm-submit').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===0);
+  await makeSession();await page.locator('#refresh-sessions').click();await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===1);
+  await page.locator('#session-reclaim-account').click();await page.locator('#confirm-submit').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===0);
+  await makeSession();await page.locator('#refresh-sessions').click();await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===1);
+  await page.locator('#session-reclaim-all').click();await page.locator('#confirm-submit').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===0);
+  await page.locator('#session-filter-state').selectOption('');
+  await makeSession();await page.locator('#refresh-sessions').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length>=1);
   await tab('connections');assert((await cloudSession.innerText()).includes('0 / 512 会话'));
   await tab('logs');assert((await page.locator('#logs .log-entry').count())>0);await snap('08-logs-desktop');
   await page.locator('#log-search').fill('no-match');assert(await page.locator('#logs .empty').isVisible());await page.locator('#log-search').fill('');
   await tab('settings');await snap('09-settings-desktop');
   await page.setViewportSize({width:390,height:844});
-  await tab('resources');await noOverflow();await snap('23-session-resources-mobile');
+  await tab('sessions');await noOverflow();await snap('23-session-management-mobile');
+  await page.setViewportSize({width:320,height:640});await noOverflow();await page.setViewportSize({width:390,height:844});
+  await tab('resources');await noOverflow();
   await tab('overview');await snap('10-overview-mobile');
   await page.locator('#edit-endpoint').click();await noOverflow();await snap('15-endpoint-editor-mobile');await page.locator('#cancel-endpoint').click();
   await tab('connections');await snap('11-connections-mobile');
@@ -274,7 +320,7 @@ try{
   assert(proxyHits.some(hit=>hit.path==='/api/admin/login'&&hit.method==='POST'));
   assert(!proxyHits.some(hit=>hit.path==='/admin/admin.js'||hit.path==='/admin.js'||(hit.path==='/admin'&&hit.query)),'no separate script request or credential URL');
   assert.deepEqual(errors,[]);assert.deepEqual(nativeDialogs,[],'browser-native dialog must never open');assert.equal(await page.evaluate(()=>window.__nativeInvalidCount),0,'no native validation event');
-  console.log('PASS: exact /admin reverse proxy with both JS routes denied, CSP blocked-script fail-closed, centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, compact home endpoint editor/save/cancel/clear, no endpoint card under resources, fallback/copy, 32 default and 48 configured concurrency, custom confirmation cancel/error/pending/rotation/disable, toast, zero native dialogs/validation bubbles, resource settings, password change and logout');
+  console.log('PASS: exact /admin reverse proxy with both JS routes denied, CSP blocked-script fail-closed, centered desktop/mobile login, wrong password, password toggle, keyboard tabs, six isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, compact home endpoint editor/save/cancel/clear, no endpoint card under resources, fallback/copy, 32 default and 48 configured concurrency, custom confirmation cancel/error/pending/rotation/disable, toast, zero native dialogs/validation bubbles, resource settings, session management filters/confirmation/cancel/single/batch/account/all and persisted recovery policy UI, password change and logout');
 }catch(error){
   if(page)await page.screenshot({path:join(output,'failure.png'),fullPage:true}).catch(()=>{});
   throw error;

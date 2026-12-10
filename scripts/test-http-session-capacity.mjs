@@ -109,8 +109,9 @@ try{
   assert(observed,'queued and running calls must both pin sessions');
   tick(31*60*1000);
   assert.equal((await settings(2,2)).status,200);
-  o=await overview();assert.equal(o.http.sessions,2);assert.equal(o.http.activeSessions,2);
+  // Overview is now read-only; capacity admission performs lazy expiration.
   const rejected=await mcp(a.accessToken,null,init);assert.equal(rejected.status,429);assert.equal(rejected.headers.get('retry-after'),'5');await rejected.json();
+  o=await overview();assert.equal(o.http.sessions,2);assert.equal(o.http.activeSessions,2);
   const globalRejected=await mcp(b.accessToken,null,init);assert.equal(globalRejected.status,429);await globalRejected.json();
   o=await overview();assert.equal(o.http.activeSessions,2);assert.equal(o.http.accountSessions[a.id].rejected,1);assert.equal(o.http.accountSessions[b.id].rejected,1);
   assert.equal(o.http.rejectedSessions,2);assert.equal(o.http.workerLimit,64);assert.equal(o.concurrency.limit,1);

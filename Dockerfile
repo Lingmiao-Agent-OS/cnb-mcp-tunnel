@@ -36,8 +36,8 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["run"]
 
 FROM runtime AS offline-test
-COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs scripts/test-gateway-real-cli.mjs scripts/test-admin-auth.mjs scripts/test-admin-helper.mjs scripts/test-gateway-settings.mjs scripts/test-admin-ui-contract.mjs scripts/test-chatgpt-oauth.mjs scripts/test-http-session-capacity.mjs /usr/local/bin/
-ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs && node /usr/local/bin/test-gateway-real-cli.mjs && node /usr/local/bin/test-admin-auth.mjs && node /usr/local/bin/test-gateway-settings.mjs && node /usr/local/bin/test-admin-ui-contract.mjs && node /usr/local/bin/test-chatgpt-oauth.mjs && node /usr/local/bin/test-http-session-capacity.mjs"]
+COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs scripts/test-gateway-real-cli.mjs scripts/test-admin-auth.mjs scripts/test-admin-helper.mjs scripts/test-gateway-settings.mjs scripts/test-admin-ui-contract.mjs scripts/test-chatgpt-oauth.mjs scripts/test-http-session-capacity.mjs scripts/test-session-management.mjs /usr/local/bin/
+ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs && node /usr/local/bin/test-gateway-real-cli.mjs && node /usr/local/bin/test-admin-auth.mjs && node /usr/local/bin/test-gateway-settings.mjs && node /usr/local/bin/test-admin-ui-contract.mjs && node /usr/local/bin/test-chatgpt-oauth.mjs && node /usr/local/bin/test-http-session-capacity.mjs && node /usr/local/bin/test-session-management.mjs"]
 CMD []
 
 FROM runtime AS production

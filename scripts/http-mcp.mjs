@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createSessionStore,DEFAULT_SESSION_LIMITS } from './http-session-store.mjs';
+import { createSessionStore,DEFAULT_SESSION_LIMITS,DEFAULT_SESSION_RECOVERY } from './http-session-store.mjs';
 import { messages } from './cnb-mcp-proxy.mjs';
 
 const VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25']);
@@ -95,9 +95,9 @@ export function createHttpMcp({
   launch = env => spawn('/usr/local/bin/cnb-mcp.sh', [], { env, detached:true, stdio:['pipe','pipe','ignore'] }),
   idleMs = 10 * 60 * 1000, sessionMs = 30 * 60 * 1000, timeoutMs = 180000,
   maxWorkers = 64, maxPending = 16,
-  sessionLimits=DEFAULT_SESSION_LIMITS,sessionNow=Date.now,
+  sessionLimits=DEFAULT_SESSION_LIMITS,sessionRecovery={...DEFAULT_SESSION_RECOVERY,idleSeconds:sessionMs/1000},sessionNow=Date.now,onSessionReclaim=()=>{},
 } = {}) {
-  const accounts = new Map(), sessions=createSessionStore({limits:sessionLimits,idleMs:sessionMs,now:sessionNow});
+  const accounts = new Map(), sessions=createSessionStore({limits:sessionLimits,recovery:sessionRecovery,now:sessionNow,onReclaim:onSessionReclaim});
   let closing = false;
   function slot(id) {
     if (!accounts.has(id)) accounts.set(id,{tail:Promise.resolve(),pending:0,worker:null,last:Date.now(),revoked:false});
@@ -139,7 +139,6 @@ export function createHttpMcp({
   }
   const timer=setInterval(() => {
     const now=Date.now();
-    sessions.sweep();
     for(const [id,s] of accounts) {
       if (!s.pending && now-s.last>idleMs) {
         // Do not race a new request with worker retirement.
@@ -149,8 +148,14 @@ export function createHttpMcp({
         }).catch(()=>{}).finally(()=>{s.pending--;s.last=Date.now(); if(!s.pending&&!s.worker&&!s.revoked) accounts.delete(id);});
       }
     }
-  }, Math.min(idleMs,sessionMs,30000));
+  }, Math.min(idleMs,30000));
   timer.unref();
+  let sessionTimer;
+  function scheduleSessionSweep(policy){
+    clearInterval(sessionTimer);sessionTimer=undefined;
+    if(policy.autoEnabled){sessionTimer=setInterval(()=>sessions.sweep(),policy.sweepIntervalSeconds*1000);sessionTimer.unref();}
+  }
+  scheduleSessionSweep(sessionRecovery);
 
   async function invalidate(id) {
     sessions.invalidateAccount(id);
@@ -178,11 +183,16 @@ export function createHttpMcp({
       return {workers:[...accounts.values()].filter(a=>a.worker&&!a.worker.dead).length,workerLimit:maxWorkers,
         sessions:s.total,sessionLimit:s.limits.global,accountSessionLimit:s.limits.perAccount,
         activeSessions:s.active,initializingSessions:s.initializing,expiredSessions:s.expired,
-        evictedSessions:s.evicted,rejectedSessions:s.rejected,sessionIdleSeconds:s.idleSeconds,
+        evictedSessions:s.evicted,manualReclaimedSessions:s.manual,rejectedSessions:s.rejected,idleSessions:s.idle,waitingInitializationSessions:s.waitingInitialization,
+        runningSessions:s.running,queuedSessions:s.queued,processingSessions:s.processing,sessionRecovery:s.recovery,sessionIdleSeconds:s.idleSeconds,
         initializationTimeoutSeconds:s.initializationSeconds,handshakeGraceSeconds:s.handshakeGraceSeconds,
         accountSessions:s.accounts};
     },
     setSessionLimits:value=>sessions.setLimits(value),
+    setSessionRecovery(value){const policy=sessions.setRecovery(value);scheduleSessionSweep(policy);return policy;},
+    listSessions:query=>sessions.list(query),
+    previewReclaim:query=>sessions.preview(query),
+    reclaimSessions:plan=>sessions.reclaim(plan),
     invalidate,
     async handle(req,res,path='/mcp') {
       let releaseSession;
@@ -236,7 +246,9 @@ export function createHttpMcp({
         if(msg.method==='ping')return respond(res,200,{jsonrpc:'2.0',id:msg.id,result:{}});
         if(!session.initialized)throw problem(400,'Send notifications/initialized first');
         if(!['tools/list','tools/call'].includes(msg.method))return respond(res,200,rpcError(msg.id,-32601,'Method not supported'));
+        releaseSession.setPhase('queued');
         const result=await enqueue(entry,async s=>{
+          releaseSession.setPhase('running');
           if(!sessions.isCurrent(session) || authorize(req.headers.authorization,path)?.id!==entry.id)throw problem(401,'Session revoked');
           const w=await worker(entry,s);
           // A deleted session may be revoked while a worker is initializing.
@@ -254,6 +266,6 @@ export function createHttpMcp({
         else res.end();
       }finally{releaseSession?.();}
     },
-    async close(){closing=true;clearInterval(timer);await Promise.all([...accounts.keys()].map(invalidate));sessions.clear();},
+    async close(){closing=true;clearInterval(timer);clearInterval(sessionTimer);await Promise.all([...accounts.keys()].map(invalidate));sessions.clear();},
   };
 }
