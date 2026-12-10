@@ -38,23 +38,23 @@ try{
   assert.equal((await fetch(adminOrigin+'/admin.js')).status,404);
   proxyHits.length=0;
   // A blocked script must never submit a password or enable the login button.
-  const blocked=await browser.newPage({viewport:{width:900,height:720}});
+  const blockedPage=await browser.newPage({viewport:{width:900,height:720}});
   try{
-    await blocked.route('**/admin',async route=>{
+    await blockedPage.route('**/admin',async route=>{
       const response=await route.fetch();
       const headers={...response.headers(),'content-security-policy':"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; form-action 'none'"};
       await route.fulfill({response,headers});
     });
-    await blocked.goto(adminOrigin+'/admin');
-    assert(await blocked.locator('#login').isDisabled());
-    assert(await blocked.locator('#admin-token').isDisabled());
-    assert.equal(await blocked.locator('html').getAttribute('data-admin-ready'),null);
-    assert((await blocked.locator('#login-message').textContent()).includes('初始化'));
-    assert.equal(await blocked.locator('#login-form').getAttribute('method'),'post');
-    assert.equal(await blocked.locator('#admin-token').getAttribute('name'),null);
-    await blocked.screenshot({path:join(output,'21-admin-bootstrap-blocked.png'),fullPage:true});
+    await blockedPage.goto(adminOrigin+'/admin');
+    assert(await blockedPage.locator('#login').isDisabled());
+    assert(await blockedPage.locator('#admin-token').isDisabled());
+    assert.equal(await blockedPage.locator('html').getAttribute('data-admin-ready'),null);
+    assert((await blockedPage.locator('#login-message').textContent()).includes('初始化'));
+    assert.equal(await blockedPage.locator('#login-form').getAttribute('method'),'post');
+    assert.equal(await blockedPage.locator('#admin-token').getAttribute('name'),null);
+    await blockedPage.screenshot({path:join(output,'21-admin-bootstrap-blockedPage.png'),fullPage:true});
     assert(!proxyHits.some(hit=>hit.method==='POST'||hit.query));
-  }finally{await blocked.close();}
+  }finally{await blockedPage.close();}
   proxyHits.length=0;
   page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
   const errors=[],nativeDialogs=[];page.on('pageerror',e=>errors.push(e.message));
