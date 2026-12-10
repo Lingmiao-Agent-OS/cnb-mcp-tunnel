@@ -17,7 +17,7 @@ RUN npm install -g --omit=dev "@cnbcool/cnb-cli@${CNB_CLI_VERSION}" \
  && cnb mcp --help
 COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 scripts/cnb-mcp.sh /usr/local/bin/cnb-mcp.sh
-COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs /usr/local/bin/
+COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs scripts/request-gate.mjs scripts/http-mcp.mjs /usr/local/bin/
 COPY scripts/gateway.mjs scripts/gateway-main.mjs scripts/gateway-admin.html scripts/gateway-admin.js /usr/local/bin/
 RUN install -d -m 0700 -o node -g node /git-workspaces /gateway-data
 ENV CNB_GIT_WORKSPACE_ROOT=/git-workspaces \
@@ -36,8 +36,8 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["run"]
 
 FROM runtime AS offline-test
-COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs /usr/local/bin/
-ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs"]
+COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs /usr/local/bin/
+ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs"]
 CMD []
 
 FROM runtime AS production

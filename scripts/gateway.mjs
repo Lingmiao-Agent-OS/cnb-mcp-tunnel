@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createGate } from './request-gate.mjs';
+import { createHttpMcp } from './http-mcp.mjs';
+import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -21,7 +23,17 @@ function validProxy(value) {
 }
 function normalize(input, old) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('Invalid configuration');
-  const allowed = old ? ['name', 'runtimeKey', 'proxy', 'enabled'] : ['name', 'tunnelId', 'runtimeKey', 'cnbToken', 'proxy', 'enabled'];
+  const type = old?.type || input.type || 'tunnel';
+  if(!['tunnel','http'].includes(type))fail('Invalid connection type');
+  if(type==='http'){
+    const allowed=old?['name','enabled']:['type','name','enabled','cnbToken','accessHash'];
+    if(Object.keys(input).some(k=>!allowed.includes(k)))fail('Unsupported HTTP connection field');
+    const data={...old,...input};
+    const name=secret(data.name,'name');
+    if(name.length>80||typeof data.enabled!=='boolean'||!/^([0-9a-f]{64})$/.test(data.accessHash||''))fail('Invalid HTTP connection');
+    return {id:old?.id??randomUUID(),type,name,enabled:data.enabled,cnbToken:secret(data.cnbToken,'CNB Token'),accessHash:data.accessHash};
+  }
+  const allowed = old ? ['name', 'runtimeKey', 'proxy', 'enabled'] : ['type', 'name', 'tunnelId', 'runtimeKey', 'cnbToken', 'proxy', 'enabled'];
   if (Object.keys(input).some(k => !allowed.includes(k))) fail('Unsupported field; CNB credential and Tunnel ID are immutable. Create a new connection for a different identity.');
   const data = { ...old, ...input };
   const name = secret(data.name, 'name');
@@ -29,7 +41,7 @@ function normalize(input, old) {
   if (!/^tunnel_[a-zA-Z0-9_-]{1,128}$/.test(data.tunnelId)) fail('Invalid Tunnel ID');
   if (typeof data.enabled !== 'boolean') fail('enabled must be boolean');
   return {
-    id: old?.id ?? randomUUID(), name, tunnelId: data.tunnelId,
+    id: old?.id ?? randomUUID(), type:'tunnel', name, tunnelId: data.tunnelId,
     runtimeKey: secret(data.runtimeKey, 'Runtime API Key'),
     cnbToken: secret(data.cnbToken, 'CNB Token'),
     proxy: validProxy(data.proxy), enabled: data.enabled,
@@ -58,14 +70,17 @@ function unseal(key, raw) {
   decipher.setAuthTag(Buffer.from(doc.tag, 'base64'));
   const data = JSON.parse(Buffer.concat([decipher.update(Buffer.from(doc.ciphertext, 'base64')), decipher.final()]).toString('utf8'));
   if (!Array.isArray(data)) throw new Error('Invalid gateway store');
-  const ids = new Set(), tunnels = new Set();
+  const ids = new Set(), tunnels = new Set(), hashes=new Set();
+  const normalized=[];
   for (const entry of data) {
-    if (!/^[0-9a-f-]{36}$/.test(entry.id) || ids.has(entry.id) || tunnels.has(entry.tunnelId)) throw new Error('Invalid connection identity');
+    if (!/^[0-9a-f-]{36}$/.test(entry.id) || ids.has(entry.id)) throw new Error('Invalid connection identity');
     const { id, ...rest } = entry;
-    normalize(rest);
-    ids.add(id); tunnels.add(entry.tunnelId);
+    const item={...normalize(rest),id};
+    if(item.type==='tunnel'){if(tunnels.has(item.tunnelId))throw new Error('Duplicate tunnel');tunnels.add(item.tunnelId);}
+    else {if(hashes.has(item.accessHash))throw new Error('Duplicate HTTP credential');hashes.add(item.accessHash);}
+    ids.add(id); normalized.push(item);
   }
-  return data;
+  return normalized;
 }
 async function readBody(req) {
   const chunks = []; let size = 0;
@@ -91,6 +106,7 @@ export async function createGateway({
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
+  launchHttp, httpIdleMs, globalLimit=Number(process.env.GATEWAY_MAX_CONCURRENT_REQUESTS||8),
 } = {}) {
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || '') || typeof adminToken !== 'string' || adminToken.length < 32)
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) and GATEWAY_ADMIN_TOKEN (32+ characters) are required');
@@ -102,6 +118,16 @@ export async function createGateway({
   try { entries = unseal(key, await fs.readFile(path, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; entries = []; }
   const slots = new Map(), logs = [];
+  const limitPath=join(root,'concurrency.json');
+  try { globalLimit=JSON.parse(await fs.readFile(limitPath,'utf8')).limit; } catch(e){if(e.code!=='ENOENT')throw e;}
+  const gate=await createGate({limit:globalLimit});
+  const hash=value=>createHash('sha256').update(value).digest('hex');
+  function authorize(header){
+    if(typeof header!=='string'||!/^Bearer [A-Za-z0-9_-]{43}$/.test(header))return null;
+    const digest=Buffer.from(hash(header.slice(7)),'hex');
+    return entries.find(e=>e.type==='http'&&e.enabled&&timingSafeEqual(Buffer.from(e.accessHash,'hex'),digest));
+  }
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize, ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
   function event(id, message) {
     logs.unshift({ time: new Date().toISOString(), id, message });
@@ -113,26 +139,32 @@ export async function createGateway({
     for (let port = firstPort; port < firstPort + 10000 && port < 65536; port++) if (!used.has(port)) return port;
     throw new Error('Health port capacity exhausted');
   }
-  async function start(entry) {
-    if (closing || !entry.enabled || slots.has(entry.id)) return;
-    const port = allocatePort();
+  async function makeEnv(entry,port) {
     const home = join(root, 'accounts', entry.id, 'home');
     const git = join(root, 'accounts', entry.id, 'git');
     await fs.mkdir(home, { recursive: true, mode: 0o700 });
     await fs.mkdir(git, { recursive: true, mode: 0o700 });
     // Never spread process.env: sibling credentials and gateway master/admin keys must not enter children.
-    const env = {
+    return {
       PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: home,
       LANG: 'C.UTF-8', CNB_HOST: 'cnb.cool', CNB_API_ENDPOINT: 'https://api.cnb.cool',
-      CNB_TOKEN: entry.cnbToken, CONTROL_PLANE_TUNNEL_ID: entry.tunnelId,
-      CONTROL_PLANE_API_KEY: entry.runtimeKey, MCP_COMMAND: '/usr/local/bin/cnb-mcp.sh',
-      MCP_STDIO_FAILURE_POLICY: 'exit', MCP_MAX_CONCURRENT_REQUESTS: '1',
-      HEALTH_LISTEN_ADDR: '127.0.0.1:' + port,
+      CNB_TOKEN: entry.cnbToken,
+      CNB_MCP_GATE_SOCKET: gate.path,
+      ...(entry.type==='tunnel'?{
+        CONTROL_PLANE_TUNNEL_ID:entry.tunnelId,CONTROL_PLANE_API_KEY:entry.runtimeKey,
+        MCP_COMMAND:'/usr/local/bin/cnb-mcp.sh',MCP_STDIO_FAILURE_POLICY:'exit',MCP_MAX_CONCURRENT_REQUESTS:'1',
+        HEALTH_LISTEN_ADDR:'127.0.0.1:'+port,
+      }:{}),
       CNB_GIT_PERSISTENT_ROOT: git,
       CNB_GIT_WORKSPACE_QUOTA_MIB: process.env.CNB_GIT_WORKSPACE_QUOTA_MIB || '2048',
       CNB_GIT_IDLE_TTL_SECONDS: process.env.CNB_GIT_IDLE_TTL_SECONDS || '86400',
       ...(entry.proxy ? { CONTROL_PLANE_HTTP_PROXY: entry.proxy } : {}),
     };
+  }
+  async function start(entry) {
+    if (closing || !entry.enabled || entry.type==='http' || slots.has(entry.id)) return;
+    const port=allocatePort();
+    const env=await makeEnv(entry,port);
     const slot = { port, child: null, timer: null, stopping: false, closed: null, ready: false };
     slots.set(entry.id, slot);
     function spawnOnce() {
@@ -182,9 +214,10 @@ export async function createGateway({
   }
   async function overview() {
     return Promise.all(entries.map(async e => {
+      if(e.type==='http')return {id:e.id,name:e.name,type:'http',enabled:e.enabled,status:e.enabled?'available':'disabled'};
       const slot = slots.get(e.id);
       const ready = await probe(slot);
-      return { id: e.id, name: e.name, tunnelId: '••••' + e.tunnelId.slice(-6), enabled: e.enabled,
+      return { id: e.id, name: e.name, type:'tunnel', tunnelId: '••••' + e.tunnelId.slice(-6), enabled: e.enabled,
         proxyConfigured: !!e.proxy, status: !e.enabled ? (slot?.child ? 'stopping' : 'disabled') :
           ready ? 'ready' : slot?.child ? 'starting' : slot?.stopping ? 'blocked' : 'retrying' };
     }));
@@ -203,11 +236,37 @@ export async function createGateway({
         });
         return res.end(url.pathname === '/' ? adminHtml : adminJs);
       }
+      if (url.pathname==='/mcp') return await http.handle(req,res);
       if (!url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
       const actual = Buffer.from(req.headers.authorization || '');
       if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return json(res, 401, { error: 'Unauthorized' });
       if (req.method === 'GET' && url.pathname === '/api/overview') {
-        return json(res, 200, { connections: await overview(), logs, processRssBytes: process.memoryUsage().rss });
+        return json(res, 200, { connections: await overview(), logs, processRssBytes: process.memoryUsage().rss, concurrency:gate.stats(), http:http.stats() });
+      }
+      if(req.method==='PATCH'&&url.pathname==='/api/settings'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        if(!Number.isInteger(input?.limit)||input.limit<1||input.limit>128||Object.keys(input).length!==1)fail('Concurrency must be 1–128');
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          await atomicWrite(limitPath,JSON.stringify({limit:input.limit}));
+          gate.setLimit(input.limit);return gate.stats();
+        });
+        mutation=task.catch(()=>{});return json(res,200,await task);
+      }
+      const rotateId=req.method==='POST'&&/^\/api\/connections\/([0-9a-f-]{36})\/rotate-access$/.exec(url.pathname)?.[1];
+      if(rotateId){
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          const old=entries.find(e=>e.id===rotateId&&e.type==='http');
+          if(!old)fail('Unknown HTTP connection');
+          const accessToken=randomBytes(32).toString('base64url');
+          await persist(entries.map(e=>e.id===old.id?{...e,accessHash:hash(accessToken)}:e));
+          await http.invalidate(old.id);
+          event(old.id,'HTTP access token rotated');
+          return {id:old.id,accessToken};
+        });
+        mutation=task.catch(()=>{});return json(res,200,await task);
       }
       const id = /^\/api\/connections\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
       const create = req.method === 'POST' && url.pathname === '/api/connections';
@@ -219,16 +278,23 @@ export async function createGateway({
         if (closing) fail('Gateway shutting down');
         const old = update ? entries.find(e => e.id === id) : undefined;
         if (update && !old) fail('Unknown connection');
-        const entry = normalize(input, old);
-        if (entries.some(e => e.id !== entry.id && e.tunnelId === entry.tunnelId)) fail('Duplicate Tunnel ID');
+        let accessToken;
+        let fields=input;
+        if(create&&input?.type==='http'){
+          if(Object.hasOwn(input,'accessHash'))fail('HTTP access tokens are issued by the gateway');
+          accessToken=randomBytes(32).toString('base64url');
+          fields={...input,accessHash:hash(accessToken)};
+        }
+        const entry=normalize(fields,old);
+        if (entry.type==='tunnel' && entries.some(e => e.type==='tunnel'&&e.id !== entry.id && e.tunnelId === entry.tunnelId)) fail('Duplicate Tunnel ID');
         const changed = !old || ['runtimeKey','proxy','enabled'].some(k => old[k] !== entry[k]);
         await persist(old ? entries.map(e => e.id === entry.id ? entry : e) : [...entries, entry]);
         if (changed) {
-          await stop(entry.id);
-          await start(entry);
+          if(entry.type==='http')await http.invalidate(entry.id);
+          else {await stop(entry.id);await start(entry);}
         }
         event(entry.id, old ? 'configuration updated' : 'connection added');
-        return { id: entry.id };
+        return { id: entry.id,...(accessToken?{accessToken}:{}) };
       });
       mutation = task.catch(() => {});
       return json(res, create ? 201 : 200, await task);
@@ -238,13 +304,16 @@ export async function createGateway({
     }
   });
   server.requestTimeout = 15_000;
-  for (const entry of entries) await start(entry);
+  try { for (const entry of entries) await start(entry); }
+  catch(e){closing=true;await Promise.allSettled([...slots.keys()].map(stop));await http.close();await gate.close();throw e;}
   return {
     server,
     async close() {
       closing = true;
       await mutation;
       await Promise.all([...slots.keys()].map(stop));
+      await http.close();
+      await gate.close();
       if (server.listening) await new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
     },
   };

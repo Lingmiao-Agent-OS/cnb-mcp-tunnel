@@ -4,7 +4,7 @@
 
 ## V2 多 Tunnel 网关（候选）
 
-新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前是第一阶段候选，HTTP MCP 直连与 OAuth 仍未实现，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
+新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前是第二阶段候选，已增加私有 Bearer HTTP MCP 直连及全局工具并发控制，ChatGPT OAuth 仍未实现，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
 
 ## 前置条件
 
