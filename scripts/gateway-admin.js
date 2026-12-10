@@ -66,6 +66,7 @@ async function api(path,method='GET',data){
   }catch{throw new Error('无法连接网关，请检查服务后重试');}
   if(captured==='sso'&&captured===token&&(r.status===401||r.status===403)&&path!=='/api/admin/password'){
     loggedOut('统一登录已失效或权限被撤销，请刷新页面重新认证');
+    if(window.self!==window.top)location.replace('/_agent-os/embed');
     throw new Error('统一登录已失效或权限被撤销，请刷新页面重新认证');
   }
   let result;
@@ -269,7 +270,11 @@ async function restoreSso(){
   const initial=epoch;
   try{
     const r=await fetch('/api/admin/session',{headers:{'X-Agent-OS-CSRF':'1'},cache:'no-store',redirect:'error'});
-    if(!r.ok||!(await r.json()).sso||initial!==epoch||loginBusy||token)return;
+    if(!r.ok||!(await r.json()).sso){
+      if(window.self!==window.top)location.replace('/_agent-os/embed');
+      return;
+    }
+    if(initial!==epoch||loginBusy||token)return;
     token='sso';epoch++;selectTab('overview');await refresh();
     if(token!=='sso')return;
     $('password-form').hidden=true;$('sso-password-note').hidden=false;write('account-label','Agent-OS 管理员');
