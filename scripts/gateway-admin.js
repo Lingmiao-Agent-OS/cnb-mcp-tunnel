@@ -223,14 +223,14 @@ function renderLogs(){
 }
 function renderEndpoint(){
   const automatic=location.origin;
-  const state=endpoint?'OAuth 自动发现已启用 · 尚未验证公网可达性':location.protocol==='https:'?'自动识别 · 保存此 HTTPS 地址即可启用 OAuth':'自动识别 · 当前 HTTP 地址（参考，适用于内网测试）';
-  write('edit-endpoint',!endpoint&&location.protocol==='https:'?'启用 OAuth':'修改地址');
+  const state=endpoint?'OAuth 自动发现已启用 · 尚未验证公网可达性':location.protocol==='https:'?'当前 HTTPS 地址 · 尚无可信服务端域名，请检查部署配置':'自动识别 · 当前 HTTP 地址（参考，适用于内网测试）';
+  write('edit-endpoint','修改地址');
   for(const id of ['public-endpoint','overview-endpoint']){
     write(id,endpoint||automatic);$(id).classList.toggle('configured',!!endpoint);
     write(id+'-state',state);
   }
   write('endpoint-auto',automatic);
-  write('endpoint-source',endpoint?(endpointSource==='environment'?'当前使用环境变量指定的地址':'当前使用后台保存的自定义地址'):'当前使用自动识别地址');
+  write('endpoint-source',endpoint?(endpointSource==='environment'?'当前使用环境变量指定的地址':endpointSource==='deployment'?'当前使用部署默认地址':'当前使用后台保存的自定义地址'):'当前使用自动识别地址');
 }
 function updateMetrics(data){
   const {concurrency:c,http:h}=data;
@@ -298,7 +298,7 @@ for(const [buttonId,textId] of [['copy-overview-url','overview-endpoint'],['copy
 }
 $('edit-endpoint').addEventListener('click',()=>{
   if(endpointBusy||$('endpoint-editor').open)return;
-  $('endpoint-input').value=endpoint||(location.protocol==='https:'?location.origin:'');
+  $('endpoint-input').value=endpointSource==='saved'?endpoint:'';
   $('endpoint-input').placeholder=location.protocol==='https:'?location.origin:'https://example.com';
   renderEndpoint();notice('endpoint-message');$('endpoint-editor').showModal();$('endpoint-input').focus();
 });
@@ -320,7 +320,7 @@ $('endpoint-form').addEventListener('submit',async event=>{
     refreshSerial++;
     endpoint=result.publicMcpUrl||null;endpointSource=result.publicMcpUrlSource||'saved';
     renderEndpoint();$('endpoint-editor').close();
-    notice('message',endpoint?'MCP 服务地址已保存':'已恢复自动识别 MCP 地址',true);
+    notice('message',value?'MCP 服务地址已保存':endpoint?'已恢复部署默认 MCP 地址':'已恢复自动识别 MCP 地址',true);
   }catch(error){if(current===epoch)notice('endpoint-message',error.message);}
   finally{endpointBusy=false;submit.disabled=false;cancel.disabled=false;}
 });

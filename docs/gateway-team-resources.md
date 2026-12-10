@@ -2,7 +2,7 @@
 
 ## 服务地址
 
-登录管理员后台，默认自动识别首页访问地址；启用 ChatGPT 网页 OAuth 时在「运行概览 → 接入服务 → 启用 OAuth / 修改地址」保存真实 HTTPS 根域名（旧 /mcp 配置自动规范化，不含账号密码、查询参数或 fragment）。保存后无需重启；概览、接入管理和签发凭据弹窗使用相同配置，可复制。环境变量 GATEWAY_PUBLIC_MCP_URL 只作为没有持久化记录时的默认值。空白保存是显式清除，重启后不会被旧环境变量覆盖。未配置时仅展示当前浏览器 origin，OAuth 自动发现未启用，标明自动识别及未验证可达性（HTTP 为内网测试参考），不推断公网域名、不信任客户端 Host 头、不探测 URL。配置不修改 Nginx、DNS、TLS 或实际监听端口。
+Agent-OS Compose 正式部署默认使用可信 HTTPS 地址 `https://cnb-mcp.agent-os.lingmiaoai.com`，自动启用 ChatGPT OAuth。其他安装使用 `.env.gateway` 中 `GATEWAY_DEFAULT_PUBLIC_MCP_URL` 指定自己的可信地址（空值用于纯本地部署）。运行概览 → 接入服务 → 修改地址可按需覆盖。优先级为非空后台保存值、GATEWAY_PUBLIC_MCP_URL、部署默认地址；留空恢复部署默认，不禁用正式部署的 OAuth。旧 /mcp 地址规范化为根域名。仅当实际 issuer 变化时撤销旧 OAuth 授权。无可信配置时显示当前浏览器 origin 作为参考，不信任 Host 头。配置不修改 Nginx、DNS、TLS 或实际监听端口。
 
 ## 调度
 

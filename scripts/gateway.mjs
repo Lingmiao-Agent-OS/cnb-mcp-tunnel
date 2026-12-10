@@ -109,6 +109,7 @@ const killGroup = (child, signal) => {
 };
 export async function createGateway({
   root, keyHex, adminToken, adminPassword, publicUrl=process.env.GATEWAY_PUBLIC_MCP_URL,
+  defaultPublicUrl=process.env.GATEWAY_DEFAULT_PUBLIC_MCP_URL,
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
@@ -122,14 +123,20 @@ export async function createGateway({
   const key = Buffer.from(keyHex, 'hex');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
   const endpointPath=join(root,'public-mcp-url.json');
-  let endpoint,endpointSource;
+  // Trusted deployment configuration, never a request Host/X-Forwarded-Host.
+  // Old saved null values mean use the deployment default, not disable OAuth.
+  const configuredUrl=publicMcpUrl(publicUrl);
+  const deploymentUrl=configuredUrl||publicMcpUrl(defaultPublicUrl);
+  const deploymentSource=configuredUrl?'environment':deploymentUrl?'deployment':'unset';
+  let endpoint=deploymentUrl,endpointSource=deploymentSource;
   try{
     const saved=JSON.parse(await fs.readFile(endpointPath,'utf8'));
     if(!saved||typeof saved!=='object'||Array.isArray(saved)||!Object.hasOwn(saved,'publicMcpUrl'))throw new Error('Invalid saved public MCP URL');
-    endpoint=publicMcpUrl(saved.publicMcpUrl);endpointSource='saved';
+    const override=publicMcpUrl(saved.publicMcpUrl);
+    if(override){endpoint=override;endpointSource='saved';}
   }catch(e){
     if(e.code!=='ENOENT')throw e;
-    endpoint=publicMcpUrl(publicUrl);endpointSource=endpoint?'environment':'unset';
+
   }
   const path = join(root, 'connections.enc.json');
   let entries;
@@ -314,7 +321,7 @@ export async function createGateway({
           if(closing)fail('Gateway shutting down');
           admin.requireAdmin(adminHeader);
           await atomicWrite(endpointPath,JSON.stringify({publicMcpUrl:next}));
-          endpoint=next;endpointSource='saved';oauth.sync();
+          endpoint=next||deploymentUrl;endpointSource=next?'saved':deploymentSource;oauth.sync();
           event('admin','public MCP URL updated');
           return {publicMcpUrl:endpoint,publicMcpUrlSource:endpointSource};
         });

@@ -204,8 +204,10 @@ try{
   assert.equal((await mcp(fresh.access_token,null,init)).status,401);
   assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:issuer})).status,200);
   assert.equal((await mcp(fresh.access_token,null,init)).status,401,'old audience grants must not revive');
+  const sameIssuer=await tokens(await exchange(await codeFor(c,rotated.accessToken)));
   assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:null})).status,200);
-  assert.equal((await request('/.well-known/oauth-protected-resource')).status,404);
-  assert(await initialize(rotated.accessToken),'direct clients still work without OAuth configuration');
+  assert.equal((await request('/.well-known/oauth-protected-resource')).status,200);
+  assert(await initialize(sameIssuer.access_token),'reset to unchanged deployment origin must retain OAuth grants');
+  assert(await initialize(rotated.accessToken),'direct clients remain compatible');
   console.log('PASS: root/legacy paths, OAuth discovery/issuer, DCR/CIMD, exact callbacks, PKCE, CSRF, two CNB identities, hashed durable grants, refresh replay/expiry, revocation and domain changes');
 }finally{await gateway?.close();await fs.rm(root,{recursive:true,force:true});}

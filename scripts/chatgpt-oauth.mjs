@@ -303,7 +303,7 @@ export function createChatGptOAuth({root,getIssuer,getAccount,authenticateKey,fe
     async handle(req,res,url){
       try{
         if(closed)fail('temporarily_unavailable',503);
-        synchronize();if(!issuer)return send(res,404,{error:'oauth_not_configured'});
+        synchronize();if(!issuer)return send(res,503,{error:'oauth_not_configured',error_description:'No trusted HTTPS public origin is configured for this deployment'});
         const path=url.pathname;
         if(path.startsWith('/.well-known/')){
           if(req.method!=='GET')return send(res,405,{error:'invalid_request'},{Allow:'GET'});

@@ -4,7 +4,7 @@
 
 1. 更新网关镜像及反向代理配置（见 deploy/nginx-mcp.conf.example）。保留原 .env.gateway、GATEWAY_MASTER_KEY、gateway-data 命名卷。旧 /mcp 和 Tunnel 继续可用。
 2. 管理入口改为 https://你的域名/admin；根路径现在是 MCP，不再是管理页面。默认公网反代仅暴露 MCP 和必要的 OAuth 路由；管理员通过 SSH 端口转发或明确受限的 /admin、/api/* 路由访问。
-3. 管理员在「运行概览 → 接入服务 → 启用 OAuth」保存一次真实 HTTPS 根域名。若已经保存旧 /mcp 地址，会自动规范化为根域名。GATEWAY_PUBLIC_MCP_URL 也可作为首次配置，已保存值优先。未明确配置时仅显示浏览器推导的地址，不能据此信任请求 Host 或签发 OAuth 令牌。
+3. Agent-OS Docker Compose 部署默认配置可信 HTTPS 根域名 https://cnb-mcp.agent-os.lingmiaoai.com，OAuth 自动启用，无需后台点击启用。优先级：非空后台自定义地址 > GATEWAY_PUBLIC_MCP_URL > GATEWAY_DEFAULT_PUBLIC_MCP_URL。旧 /mcp 地址自动规范化，旧空值自动恢复部署默认；清空自定义地址不会关闭正式部署的 OAuth。其他域名在 .env.gateway 覆盖默认域名。无可信域名的纯本地部署仍不能签发 OAuth 令牌，不信任请求 Host。
 4. 接入管理新增 HTTP MCP 接入，每人绑定自己的 CNB Token，安全分发独立 MCP 访问密钥。
 5. ChatGPT 网页 https://chatgpt.com/plugins → + → 添加自定义 MCP 服务器：填写名称 CNB 和 HTTPS 根域名，选择 OAuth；先重试元数据发现。优先选择 CIMD，也可选择 DCR，均无需手填 client ID/secret。创建并安装插件，第一次授权在本服务的 /oauth/authorize 页面输入 MCP 访问密钥，而不是 CNB Token 或管理员密码。
 6. 授权成功后通过 @CNB 查询可访问的仓库。ChatGPT 自动使用 OAuth access/refresh token；到期、撤销或刷新重放防护触发时需要重新授权。
@@ -15,7 +15,7 @@
 
 - /：默认 MCP Streamable HTTP。/mcp 是无重定向的旧入口。
 - /.well-known/oauth-protected-resource：根资源发现；/.well-known/oauth-protected-resource/mcp：旧入口发现。
-- /.well-known/oauth-authorization-server：发现授权服务器，issuer 为明确保存的 HTTPS origin。根资源的末尾斜杠等价；根和 /mcp OAuth audience 分别绑定。
+- /.well-known/oauth-authorization-server：发现授权服务器，issuer 为可信部署配置或管理员保存的 HTTPS origin。根资源的末尾斜杠等价；根和 /mcp OAuth audience 分别绑定。
 - /oauth/authorize、/oauth/token、/oauth/register、/oauth/revoke：OAuth 授权码/刷新、DCR 和撤销。
 - /admin：自包含管理页面（脚本嵌入 HTML，并由 CSP 哈希精确授权，不需要单独的脚本反代路径）；/admin/admin.js、/admin.js 保留旧客户端兼容。/api/* 管理接口，仍需管理员会话；默认公网 Nginx 拒绝管理路径。不要把旧 / 路由的管理登录当成 MCP。生产按实际网络和访问控制调整代理。
 - /healthz、/readyz：内部健康检查。禁止在 URL 携带任何访问密钥。
@@ -26,7 +26,7 @@
 
 采用现有网关内的有限 OAuth 适配，复用 Node crypto、Node 内置 SQLite（同一持久化卷 oauth-state.sqlite），不部署额外 IdP 或普通用户系统。DCR 支持 public client none 和 basic/post client secret；CIMD 仅接受文档规定的 ChatGPT 稳定或 callback-ID URL，严格 HTTPS、禁止重定向、限制读取体积及超时，仅支持 none。不会请求任意第三方 client metadata URL。回调只允许 https://chatgpt.com/connector_platform_oauth_redirect 及文档规定的 https://chatgpt.com/connector/oauth/{callback_id}，精确绑定注册的 redirect URI；不接受自定义域名或通配回调。按照 RFC 9207 在有效授权回调返回 iss，强制授权码、PKCE S256、state 和资源绑定。授权页使用 Secure/HttpOnly/SameSite Cookie 绑定一次流程、限制尝试次数；不允许 iframe。
 
-授权码有效 5 分钟，一次消费；OAuth access token 1 小时，refresh family 最长 30 天，刷新令牌轮换并检测重放，旧 access 随刷新失效。数据库只保存密钥摘要和授权关系，不保存 CNB Token 或原始访问/刷新令牌。每次请求验证目标资源、过期、接入状态、授权修订及 OAuth family。停止接入、重签 MCP 密钥使对应授权及会话失效；重新启用不恢复旧 OAuth 授权。更换/清除公网域名撤销所有 OAuth grant 和注册；其他直接 Bearer 和 Tunnel 不受影响。保留原 CNB 权限、并发和工作区机制。
+授权码有效 5 分钟，一次消费；OAuth access token 1 小时，refresh family 最长 30 天，刷新令牌轮换并检测重放，旧 access 随刷新失效。数据库只保存密钥摘要和授权关系，不保存 CNB Token 或原始访问/刷新令牌。每次请求验证目标资源、过期、接入状态、授权修订及 OAuth family。停止接入、重签 MCP 密钥使对应授权及会话失效；重新启用不恢复旧 OAuth 授权。实际生效的公网域名改变时撤销所有 OAuth grant 和注册；清空覆盖值若恢复同一域名则保留授权。其他直接 Bearer 和 Tunnel 不受影响。保留原 CNB 权限、并发和工作区机制。
 
 这是针对 ChatGPT 的有限授权服务器，不是通用 OIDC/SSO 平台，不声明支持 private_key_jwt、其他供应商 CIMD、密码/机器 grant、完整 OIDC、完整 2026-07-28 MCP 无状态协议等。仍使用原三种 2025 MCP 初始化版本，双时代客户端可按规范回退；如实际 ChatGPT 客户端强制 2026 协议需进一步验证和实现。公开生产前应做独立安全审查、真实授权/刷新及跨用户权限验证，反代与公网访问策略由部署者确认。官方建议使用成熟 IdP；此实现为满足单容器、复用已有独立密钥的内部试用适配。勿将本服务开放给互不信任的租户（同 UID 进程隔离不是强沙箱）。
 
@@ -42,7 +42,7 @@ scripts/test-compose-gateway.sh：实际 Nginx HTTPS + 测试 CA，通过 DCR、
     curl -fsS https://你的域名/.well-known/oauth-protected-resource
     curl -fsS https://你的域名/.well-known/oauth-authorization-server
 
-预期第一条 401 并带 WWW-Authenticate resource_metadata，后两条 200 JSON，issuer 与 resource 对应真实域名。若 404，检查反代路径；若 401 但无 resource_metadata，检查是否已保存可信 HTTPS 地址。真实网页端完成插件创建、首次授权、实际 @CNB 只读查询、两个身份隔离和撤销，才完成最终验收。
+预期第一条 401 并带 WWW-Authenticate resource_metadata，后两条 200 JSON，issuer 与 resource 对应真实域名。若公网 404 而容器本地返回 200，检查反代精确路由，尤其是 `/.well-known/` 是否被隐藏文件规则拦截；若本地返回 503 oauth_not_configured，检查可信域名部署变量。若 401 但无 resource_metadata，同样检查可信域名配置。真实网页端完成插件创建、首次授权、实际 @CNB 只读查询、两个身份隔离和撤销，才完成最终验收。
 
 参考：
 - https://developers.openai.com/plugins/build/auth
@@ -52,3 +52,7 @@ scripts/test-compose-gateway.sh：实际 Nginx HTTPS + 测试 CA，通过 DCR、
 ## /admin 登录故障排查
 
 若页面能打开但点击登录时浏览器出现 form-action 'none' 的 CSP 报错，说明原生提交被拦截，需先检查 JS 是否正常初始化；不应修改为允许原生表单提交。新版 /admin HTML 内嵌可信静态 JS 并声明精确 SHA-256 CSP 哈希，避免旧反代只允许 /admin 而没有 /admin/admin.js 的问题。脚本未执行前登录控件保持禁用，表单使用 POST、凭据输入没有 name，避免密码出现在 URL。登录由 JS 向 /api/admin/login 发送 JSON；该 API 仍须在受保护的管理代理中正确转发。额外代理 CSP 必须允许此精确脚本哈希，不能覆盖成只允许外部 self 脚本。不要使用 unsafe-inline 或移除 form-action 'none'。浏览器控制台 Network 检查 /admin 返回 HTML、POST /api/admin/login 返回 JSON；不要共享带密码或 Token 的截图。部署时刷新浏览器，保留原主密钥和数据卷。
+
+## OAuth 默认启用与 404 定位
+
+升级既有 Compose 部署时需要同步新版 docker-compose.gateway.yml（仅拉镜像不会新增环境变量）；保留原 .env.gateway、项目名、数据卷和主密钥。反向代理须将 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/mcp`、`/.well-known/oauth-authorization-server` 精确转发到网关 8082，优先于通用隐藏文件拒绝规则；同时保留 `/`、`/mcp` 和 `/oauth/*` 的既有转发。先 nginx -t 再重载。无需开放管理 API 到公网。容器内 `curl -i http://127.0.0.1:8082/.well-known/oauth-authorization-server` 与公网同路径应均返回 200 JSON，无需密钥。若公网与本地不同，先检查反代、WAF、旧镜像及缓存，不要手填 OAuth 客户端密钥来绕过发现失败。

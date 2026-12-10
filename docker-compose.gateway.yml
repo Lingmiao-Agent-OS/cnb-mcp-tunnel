@@ -13,6 +13,9 @@ services:
       GATEWAY_DATA_DIR: /gateway-data
       GATEWAY_HOST: 0.0.0.0
       GATEWAY_PORT: "8082"
+      # Trusted public origin for the Agent-OS deployment. Override this in
+      # .env.gateway for a different installation (empty = local-only).
+      GATEWAY_DEFAULT_PUBLIC_MCP_URL: "${GATEWAY_DEFAULT_PUBLIC_MCP_URL-https://cnb-mcp.agent-os.lingmiaoai.com}"
     ports:
       - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PUBLISH_PORT:-8082}:8082"
     cpus: "${GATEWAY_CPUS:-4}"
