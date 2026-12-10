@@ -204,7 +204,8 @@ try{
   assert.equal((await mcp(fresh.access_token,null,init)).status,401);
   assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:issuer})).status,200);
   assert.equal((await mcp(fresh.access_token,null,init)).status,401,'old audience grants must not revive');
-  const sameIssuer=await tokens(await exchange(await codeFor(c,rotated.accessToken)));
+  const resetClient=await register();
+  const sameIssuer=await tokens(await exchange(await codeFor(resetClient,rotated.accessToken)));
   assert.equal((await admin('/api/settings/public-url','PATCH',{publicMcpUrl:null})).status,200);
   assert.equal((await request('/.well-known/oauth-protected-resource')).status,200);
   assert(await initialize(sameIssuer.access_token),'reset to unchanged deployment origin must retain OAuth grants');
