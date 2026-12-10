@@ -102,21 +102,29 @@ export async function createAdminAuth({root,bootstrapPassword,atomicWrite,now=Da
  * and never send the key to public MCP routes. Do not issue a reusable SSO bearer.
  */
 export function createProxyAdminAuth({key,origin}={}){
-  if(!key&&!origin)return ()=>false;
+  if(!key&&!origin)return Object.assign(()=>false,{trustedNavigation:()=>false});
   if(!/^[a-f0-9]{64}$/i.test(key||''))throw new Error('GATEWAY_SSO_PROXY_KEY must be 64 hex characters');
   let u;
   try{u=new URL(origin);}catch{throw new Error('GATEWAY_SSO_ORIGIN must be an HTTPS origin');}
   if(u.protocol!=='https:'||u.origin!==origin||u.username||u.password)throw new Error('GATEWAY_SSO_ORIGIN must be an HTTPS origin without trailing slash');
   const expected=Buffer.from(key,'hex');
-  return req=>{
+  const trustedIdentity=req=>{
     const h=req.headers;
     const supplied=h['x-agent-os-admin-key'];
     if(typeof supplied!=='string'||!/^[a-f0-9]{64}$/i.test(supplied)||!timingSafeEqual(Buffer.from(supplied,'hex'),expected))return false;
     const subject=h['x-agent-os-admin-user'];
     if(typeof subject!=='string'||!subject.trim()||subject.length>256||/[\x00-\x1f\x7f,]/.test(subject))return false;
+    return true;
+  };
+  const authorize=req=>{
+    if(!trustedIdentity(req))return false;
+    const h=req.headers;
     // Custom header prevents cross-origin forms; exact Origin additionally gates mutations.
     if(h['x-agent-os-csrf']!=='1')return false;
     if(!['GET','HEAD'].includes(req.method)&&h.origin!==origin)return false;
     return true;
   };
+  // Navigation to the HTML shell is not a write and has no custom browser header.
+  // Never use this helper to authorize API requests.
+  return Object.assign(authorize,{trustedNavigation:req=>req.method==='GET'&&trustedIdentity(req)});
 }
