@@ -241,13 +241,45 @@ export async function createGitService({
   extraSettings = [], now = Date.now,
   quotaMiB = process.env.CNB_GIT_WORKSPACE_QUOTA_MIB ?? '2048',
   idleTtlSeconds = process.env.CNB_GIT_IDLE_TTL_SECONDS ?? '86400',
+  persistentRoot = process.env.CNB_GIT_PERSISTENT_ROOT,
 } = {}) {
   const quotaBytes = integerSetting(quotaMiB, 'CNB_GIT_WORKSPACE_QUOTA_MIB', 1, 1048576) * MIB;
   const idleTtl = integerSetting(idleTtlSeconds, 'CNB_GIT_IDLE_TTL_SECONDS', 0, 31536000);
-  const root = await fs.mkdtemp(join(process.env.CNB_GIT_WORKSPACE_ROOT || tmpdir(), 'cnb-git-'));
+  const root = persistentRoot || await fs.mkdtemp(join(process.env.CNB_GIT_WORKSPACE_ROOT || tmpdir(), 'cnb-git-'));
+  if (persistentRoot) await fs.mkdir(root, { recursive: true, mode: 0o700 });
   const home = join(root, 'home');
-  await fs.mkdir(home, { mode: 0o700 });
+  await fs.mkdir(home, { mode: 0o700, recursive: !!persistentRoot });
   const workspaces = new Map();
+  const metadata = join(root, '.workspace-metadata');
+  const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  if (persistentRoot) {
+    await fs.mkdir(metadata, { recursive: true, mode: 0o700 });
+    for (const file of await fs.readdir(metadata)) {
+      if (!file.endsWith('.json')) continue; // incomplete atomic writes are not active records
+      const id = file.slice(0, -5);
+      requireThat(validId.test(id), 'Invalid persistent workspace metadata.');
+      const { repo, initialDefault, lastUsedAt } = JSON.parse(await fs.readFile(join(metadata, file), 'utf8'));
+      repositoryUrl(repo); branchRef(initialDefault);
+      requireThat(Number.isSafeInteger(lastUsedAt) && lastUsedAt >= 0, 'Invalid persistent workspace timestamp.');
+      const dir = join(root, id);
+      const stat = await fs.lstat(dir).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+      if (!stat) continue; // cleanup may have completed before metadata unlink
+      requireThat(stat.isDirectory() && (await fs.lstat(join(dir, '.git'))).isDirectory(), 'Invalid persistent workspace directory.');
+      workspaces.set(id, { dir, repo, initialDefault, lastUsedAt });
+    }
+  }
+  async function saveWorkspace(id, workspace) {
+    if (!persistentRoot) return;
+    const file = join(metadata, id + '.json');
+    const temp = file + '.' + randomUUID() + '.tmp';
+    const handle = await fs.open(temp, 'wx', 0o600);
+    try {
+      await handle.writeFile(JSON.stringify({ repo: workspace.repo, initialDefault: workspace.initialDefault, lastUsedAt: workspace.lastUsedAt }));
+      await handle.sync();
+    } finally { await handle.close(); }
+    try { await fs.rename(temp, file); }
+    finally { await fs.rm(temp, { force: true }); }
+  }
   let busy = false;
 
   function runIn(workspace, command, params, options) {
@@ -312,6 +344,7 @@ export async function createGitService({
   async function remove(id, workspace) {
     await fs.rm(workspace.dir, { recursive: true, force: true });
     workspaces.delete(id);
+    if (persistentRoot) await fs.rm(join(metadata, id + '.json'), { force: true });
   }
 
   async function collect(args, { automatic = false } = {}) {
@@ -406,7 +439,9 @@ export async function createGitService({
           // A failed/oversized clone has no user changes, so only its new directory
           // may be rolled back. Never evict existing work to accommodate a clone.
           await checkCapacity();
-          workspaces.set(id, { dir, repo: args.repo, initialDefault: branch, lastUsedAt: now() });
+          const workspace = { dir, repo: args.repo, initialDefault: branch, lastUsedAt: now() };
+          await saveWorkspace(id, workspace);
+          workspaces.set(id, workspace);
           return { id, defaultBranch: branch, detached: true, reclaimed };
         } catch (error) {
           await fs.rm(dir, { recursive: true, force: true });
@@ -544,8 +579,9 @@ export async function createGitService({
           return { content: [{ type: 'text', text: JSON.stringify(result) }] };
         } finally {
           const workspace = workspaces.get(args.id);
-          if (workspace) workspace.lastUsedAt = now();
-          busy = false;
+          try {
+            if (workspace) { workspace.lastUsedAt = now(); await saveWorkspace(args.id, workspace); }
+          } finally { busy = false; }
         }
       } catch (error) {
         const message = error instanceof ToolError ? error.message :
@@ -556,7 +592,7 @@ export async function createGitService({
     },
     async close() {
       await pending?.catch(() => {});
-      await fs.rm(root, { recursive: true, force: true });
+      if (!persistentRoot) await fs.rm(root, { recursive: true, force: true });
     },
   };
 }

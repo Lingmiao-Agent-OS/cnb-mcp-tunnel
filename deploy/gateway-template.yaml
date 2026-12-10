@@ -1,0 +1,95 @@
+# Candidate gateway, isolated from existing tunnel deployments.
+# Create a separate Secret cnb-mcp-gateway-secret with GATEWAY_MASTER_KEY
+# (openssl rand -hex 32) and GATEWAY_ADMIN_TOKEN (openssl rand -hex 32).
+# Use the reviewed candidate image digest before applying.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cnb-mcp-gateway-data
+  namespace: cnb-tunnel-chatgpt
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cnb-mcp-gateway
+  namespace: cnb-tunnel-chatgpt
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cnb-mcp-gateway
+  template:
+    metadata:
+      labels:
+        app: cnb-mcp-gateway
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: registry.example.com/cnb-mcp-tunnel:REPLACE_WITH_TESTED_TAG
+          args: [gateway]
+          envFrom:
+            - secretRef:
+                name: cnb-mcp-gateway-secret
+          env:
+            - name: GATEWAY_DATA_DIR
+              value: /gateway-data
+          ports:
+            - name: admin
+              containerPort: 8082
+          volumeMounts:
+            - name: data
+              mountPath: /gateway-data
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: cnb-mcp-gateway-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cnb-mcp-gateway
+  namespace: cnb-tunnel-chatgpt
+spec:
+  type: ClusterIP
+  selector:
+    app: cnb-mcp-gateway
+  ports:
+    - name: admin
+      port: 8082
+      targetPort: admin

@@ -131,6 +131,26 @@ try {
   await service.close();
   service = undefined;
   assert.deepEqual(await fs.readdir(workdir), []);
+  // Gateway mode preserves IDs, dirty files and local commits across graceful restart.
+  const persistentRoot = join(root, 'persistent');
+  service = await createGitService({ extraSettings: settings, persistentRoot, quotaMiB: 32, idleTtlSeconds: 0 });
+  const persistentId = await clone();
+  await branch(persistentId, 'mcp/persist');
+  await call('write', { id: persistentId, path: 'hello.txt', content: 'local commit\n' });
+  const committed = await call('commit', { id: persistentId, message: 'local commit', paths: ['hello.txt'] });
+  await call('write', { id: persistentId, path: 'dirty.txt', content: 'dirty data' });
+  await service.close();
+  service = await createGitService({ extraSettings: settings, persistentRoot, quotaMiB: 32, idleTtlSeconds: 0 });
+  assert.equal((await call('list_workspaces')).workspaces[0].head, committed.sha);
+  assert.equal((await call('read', { id: persistentId, path: 'dirty.txt' })).content, 'dirty data');
+  await call('cleanup', { id: persistentId }, /local changes|preservation/);
+  await service.close();
+  service = undefined;
+  service = await createGitService({ extraSettings: settings, persistentRoot: join(root, 'other-account'), quotaMiB: 32, idleTtlSeconds: 0 });
+  await call('status', { id: persistentId }, /Unknown workspace/);
+  await service.close();
+  service = undefined;
+  console.log('PASS: persistent workspaces survive restart and separate roots do not share IDs');
   console.log('PASS: unlimited-count workspaces, rediscovery, pagination, dry-run, ignored/dirty/unpushed/multi-branch protection, idle GC, remote failure, force cleanup and quota rollback');
 } finally {
   await service?.close();

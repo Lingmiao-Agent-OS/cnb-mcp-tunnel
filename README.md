@@ -2,6 +2,10 @@
 
 独立的 CNB 官方 MCP + OpenAI Secure MCP Tunnel 容器。一个镜像服务多个 CNB 账号，每个账号通过独立 Deployment/Pod、Secret 和 Tunnel ID 隔离。无需 Kubernetes Service、Ingress、PVC，也不需要暴露公网端口。
 
+## V2 多 Tunnel 网关（候选）
+
+新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前是第一阶段候选，HTTP MCP 直连与 OAuth 仍未实现，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
+
 ## 前置条件
 
 - 在 OpenAI Platform 创建隧道并取得 Tunnel ID、具有该隧道 Read/Use 权限的运行密钥。

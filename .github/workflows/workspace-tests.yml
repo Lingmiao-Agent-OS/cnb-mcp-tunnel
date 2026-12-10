@@ -19,6 +19,7 @@ jobs:
           node-version: '24'
       - run: node --check scripts/native-git.mjs
       - run: node scripts/test-workspace-lifecycle.mjs
+      - run: node scripts/test-gateway.mjs
   offline-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
