@@ -1,0 +1,33 @@
+# V2 internal trial. Never reuse a Tunnel ID active in another deployment.
+name: cnb-mcp-gateway
+services:
+  cnb-mcp-gateway:
+    image: ${CNB_MCP_IMAGE:-ghcr.io/ripotala2024/cnb-mcp-tunnel:latest}
+    pull_policy: always
+    command: [gateway]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    env_file:
+      - .env.gateway
+    environment:
+      GATEWAY_DATA_DIR: /gateway-data
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: "8082"
+    ports:
+      - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PUBLISH_PORT:-8082}:8082"
+    cpus: "${GATEWAY_CPUS:-4}"
+    mem_limit: "${GATEWAY_MEMORY_LIMIT:-2g}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8082/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    volumes:
+      - gateway-data:/gateway-data
+volumes:
+  gateway-data:

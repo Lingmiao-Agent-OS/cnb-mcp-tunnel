@@ -2,6 +2,21 @@
 
 独立的 CNB 官方 MCP + OpenAI Secure MCP Tunnel 容器。一个镜像服务多个 CNB 账号，每个账号通过独立 Deployment/Pod、Secret 和 Tunnel ID 隔离。无需 Kubernetes Service、Ingress、PVC，也不需要暴露公网端口。
 
+## V2 多 Tunnel 网关（内部测试版）
+
+新增可选 `gateway` 启动模式，一个 Pod 托管多个独立 STDIO Tunnel，通过轻量后台在线启停并配置凭据，Git 工作区可持久化。旧模式保持默认。当前为内部测试版，已增加私有 Bearer HTTP MCP 直连及全局工具并发控制，ChatGPT OAuth 仍未实现，不要直接替换生产实例。参见 [V2 设计与隔离验收](docs/gateway-v2.md)。
+
+Docker Compose 网关部署（默认拉取 GHCR 最新镜像）：
+
+```sh
+cp .env.gateway.example .env.gateway
+chmod 600 .env.gateway
+# 仅首次安装：填写两个独立的随机密钥（各使用 openssl rand -hex 32）。升级时保持原密钥不变。
+docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
+```
+
+访问 `http://127.0.0.1:8082`；远程服务器建议 SSH 端口转发。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
+
 ## 前置条件
 
 - 在 OpenAI Platform 创建隧道并取得 Tunnel ID、具有该隧道 Read/Use 权限的运行密钥。
@@ -19,7 +34,7 @@ cp .env.example .env
 chmod 600 .env
 # 编辑 .env，填写三个必填项。
 docker run --rm --env-file .env cnb-mcp-tunnel:1.0.0 doctor --explain
-docker compose up -d
+docker compose up -d --pull always
 docker compose logs -f
 ```
 
@@ -32,7 +47,7 @@ docker compose logs -f
 | CNB_GIT_WORKSPACE_QUOTA_MIB | 可选 | 每个原生 Git 服务进程的磁盘软预算，默认 2048 MiB |
 | CNB_GIT_IDLE_TTL_SECONDS | 可选 | 自动清理的闲置阈值，默认 86400 秒（24 小时），0 禁用自动清理 |
 
-修改 `.env` 后，执行 `docker compose up -d --force-recreate`。不同实例使用不同的 env 文件与容器名；不要同时运行同 ID 的诊断/正式实例。
+修改 `.env` 后，执行 `docker compose up -d --pull always --force-recreate`。旧单实例模式仍会在进程退出时删除临时工作区，更新前必须保存并推送代码。不同实例使用不同的 env 文件与容器名；不要同时运行同 ID 的诊断/正式实例。
 
 ## K3s
 
@@ -62,6 +77,20 @@ kubectl -n cnb-tunnel-chatgpt rollout restart deployment/cnb-mcp-user01
 ```
 
 停用用户：`kubectl -n cnb-tunnel-chatgpt scale deployment/cnb-mcp-user01 --replicas=0`。
+
+## K3s 一键只读故障诊断（V1.1）
+
+在已配置 kubectl 的管理机上运行，无需修改 Deployment、Secret 或启动重复 Tunnel：
+
+```sh
+python3 tools/diagnose/cnb-tunnel-diagnose.py
+# 重启前额外核对远端分支引用；仅本机终端显示实例名称
+python3 tools/diagnose/cnb-tunnel-diagnose.py --verify-remote --local-names
+# 资源紧张时只读 Kubernetes 资源及日志
+python3 tools/diagnose/cnb-tunnel-diagnose.py --no-exec --no-network
+```
+
+报告仅保存在本机，默认脱敏。诊断结果不能自动授权重启；未知状态、脏工作区和未确认保存的提交均需先处理。独立工具不参与运行镜像构建。详见 [使用说明](tools/diagnose/README.md)、[主干 CI 证据](tools/diagnose/CI-EVIDENCE.md) 和 [离线回归记录](tools/diagnose/test-results.txt)。
 
 ## 原生 Git MCP
 

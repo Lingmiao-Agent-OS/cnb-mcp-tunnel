@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { acquireGate } from './request-gate.mjs';
 import { createGitService, gitTools } from './native-git.mjs';
 
 const maxLine = 2 * 1024 * 1024;
 
-async function* messages(stream) {
+export async function* messages(stream) {
   let fragments = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -43,9 +44,13 @@ export async function serve({ gitService, cli = 'cnb' } = {}) {
   const listed = new Map();
   let nativeResponse;
   let closing = false;
+  const gateAbort = new AbortController();
+  const leases = new Map();
+  function release(id) { leases.get(id)?.(); leases.delete(id); }
 
   function stop() {
     closing = true;
+    gateAbort.abort();
     process.stdin.destroy();
     upstream.kill();
   }
@@ -68,6 +73,18 @@ export async function serve({ gitService, cli = 'cnb' } = {}) {
         }
         listed.set(request.id, !request.params?.cursor);
       }
+      if (process.env.CNB_MCP_GATE_SOCKET && request.method === 'tools/call' && Object.hasOwn(request, 'id')) {
+        if (leases.has(request.id)) throw new Error('Duplicate pending request ID');
+        try {
+          const lease = await acquireGate(process.env.CNB_MCP_GATE_SOCKET,{signal:gateAbort.signal,onLost:stop});
+          if (closing) { lease(); break; }
+          leases.set(request.id,lease);
+        } catch {
+          if(closing) break;
+          await send(process.stdout,JSON.stringify({jsonrpc:'2.0',id:request.id,error:{code:-32000,message:'Global MCP capacity unavailable; retry later'}}));
+          continue;
+        }
+      }
       if (request.method === 'tools/call' && Object.hasOwn(request, 'id') &&
           gitTools.some(tool => tool.name === request.params?.name)) {
         const reply = result => send(process.stdout, JSON.stringify({
@@ -75,11 +92,12 @@ export async function serve({ gitService, cli = 'cnb' } = {}) {
         }));
         if (nativeResponse) {
           await reply({ isError: true, content: [{ type: 'text', text: 'Another Git operation is in progress.' }] });
+          release(request.id);
         } else {
           nativeResponse = git.call(request.params.name, request.params.arguments ?? {})
             .then(reply)
             .catch(stop)
-            .finally(() => { nativeResponse = undefined; });
+            .finally(() => { release(request.id); nativeResponse = undefined; });
         }
         continue;
       }
@@ -91,6 +109,7 @@ export async function serve({ gitService, cli = 'cnb' } = {}) {
   async function upstreamToClient() {
     for await (const line of messages(upstream.stdout)) {
       const response = JSON.parse(line);
+      if (!response.method && Object.hasOwn(response,'id')) release(response.id);
       if (!response.method && listed.has(response.id)) {
         const includeNative = listed.get(response.id);
         listed.delete(response.id);
@@ -119,5 +138,6 @@ export async function serve({ gitService, cli = 'cnb' } = {}) {
     stop();
     await upstreamExit.catch(() => {});
     await git.close();
+    for(const id of leases.keys()) release(id);
   }
 }
