@@ -31,6 +31,10 @@ chmod 600 "$tmp/.env.gateway"
 compose() { docker compose -p "$project" --env-file "$tmp/.env.gateway" -f "$tmp/docker-compose.gateway.yml" "$@"; }
 unset CNB_MCP_IMAGE GATEWAY_DEFAULT_PUBLIC_MCP_URL GATEWAY_PUBLIC_MCP_URL
 compose config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["cnb-mcp-gateway"]; assert s["image"]=="ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest"; assert s["pull_policy"]=="always"; assert s["environment"]["GATEWAY_DEFAULT_PUBLIC_MCP_URL"]=="https://cnb-mcp.agent-os.lingmiaoai.com"; assert s["volumes"][0]["target"]=="/gateway-data"; assert s["ports"][0]["host_ip"]=="127.0.0.1"'
+# Simulate an existing pre-fix Compose file: omit the new domain setting.
+# The production image must supply the default independently.
+sed -i '/^[[:space:]]*GATEWAY_DEFAULT_PUBLIC_MCP_URL:/d' "$tmp/docker-compose.gateway.yml"
+compose config --format json | python3 -c 'import json,sys; assert "GATEWAY_DEFAULT_PUBLIC_MCP_URL" not in json.load(sys.stdin)["services"]["cnb-mcp-gateway"]["environment"]'
 docker run -d --name "$registry" -p 127.0.0.1::5000 registry:2 >/dev/null
 port="$(docker port "$registry" 5000/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n1)"
 test -n "$port"
@@ -61,7 +65,7 @@ auth="Authorization: Bearer $(login_admin "$initial_password")"
 curl -fsS "$endpoint/.well-known/oauth-authorization-server" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert a["issuer"]=="https://cnb-mcp.agent-os.lingmiaoai.com"; assert a["registration_endpoint"]==a["issuer"]+"/oauth/register"; assert a["client_id_metadata_document_supported"] is True'
 curl -fsS "$endpoint/.well-known/oauth-protected-resource" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert a["resource"]=="https://cnb-mcp.agent-os.lingmiaoai.com"'
 curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"publicMcpUrl":null}' "$endpoint/api/settings/public-url" | python3 -c 'import json,sys; assert json.load(sys.stdin)["publicMcpUrlSource"]=="deployment"'
-echo "PASS: fresh Compose defaults enable both OAuth discovery documents; clearing override restores default"
+echo "PASS: legacy Compose with no OAuth domain setting inherits both discovery documents from image; clearing override restores default"
 curl -fsS -H "$auth" "$endpoint/api/overview" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert a["concurrency"]["limit"]==32; assert a["http"]["workerLimit"]==64; r=a["resources"]; print("cgroup:",r); assert r and r["source"]=="cgroup-v2"; assert r["cpuLimitCores"]==4 and r["memoryLimitBytes"]==4*1024**3 and r["memorySwapLimitBytes"]==0 and r["pidsLimit"]==2048'
 curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"publicMcpUrl":"https://compose.example.test/mcp"}' "$endpoint/api/settings/public-url" >/dev/null
 curl -fsS -X PATCH -H "$auth" -H 'Content-Type: application/json' -d '{"limit":48}' "$endpoint/api/settings" >/dev/null

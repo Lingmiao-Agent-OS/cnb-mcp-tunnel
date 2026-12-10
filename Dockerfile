@@ -41,3 +41,8 @@ ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && nod
 CMD []
 
 FROM runtime AS production
+# This official image targets the Agent-OS deployment; older Compose files
+# need no new environment setting. Other installations can override or clear
+# this trusted origin at runtime, or build with an empty/different build arg.
+ARG GATEWAY_IMAGE_PUBLIC_MCP_URL=https://cnb-mcp.agent-os.lingmiaoai.com
+ENV GATEWAY_DEFAULT_PUBLIC_MCP_URL=$GATEWAY_IMAGE_PUBLIC_MCP_URL
