@@ -12,7 +12,8 @@ BASE_DIGESTS = {
     'sha256:8ad40284bfd08aef87d1d5c0c89a8de7f922ad40cb7eb75779ebdca7ab01a8af':'amd64',
     'sha256:798ca8888fb93f13650aa5ee81a983f67bebfb76c6aa2972483ec1cba12e54e3':'arm64',
 }
-IMAGE_REPOSITORIES = ('ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel', 'ghcr.io/ripotala2024/cnb-mcp-tunnel')
+IMAGE_REPOSITORY = 'ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel'
+IMAGE_REPOSITORIES = (IMAGE_REPOSITORY, 'ghcr.io/ripotala2024/cnb-mcp-tunnel')
 CI_RUN = 48180225703
 # POD_PROBE is embedded below when packaged.
 POD_PROBE = None
