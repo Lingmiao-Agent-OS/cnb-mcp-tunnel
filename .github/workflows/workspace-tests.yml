@@ -26,6 +26,7 @@ jobs:
       - run: node scripts/test-workspace-lifecycle.mjs
       - run: node scripts/test-gateway.mjs
       - run: node scripts/test-gateway-http.mjs
+      - run: node scripts/test-http-session-capacity.mjs
       - run: node scripts/test-admin-auth.mjs
       - run: node scripts/test-gateway-settings.mjs
       - run: node scripts/test-admin-ui-contract.mjs

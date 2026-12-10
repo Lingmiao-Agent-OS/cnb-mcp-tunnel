@@ -222,7 +222,7 @@ export function createHttpMcp({
           if(!msg.params||typeof msg.params.protocolVersion!=='string')throw problem(400,'Protocol version required');
           const selected=VERSIONS.has(msg.params.protocolVersion)?msg.params.protocolVersion:DEFAULT_VERSION;
           const created=sessions.create({account:entry.id,authIdentity,path,version:selected});
-          if(!created)throw Object.assign(problem(429,'MCP session capacity reached; all eligible idle sessions reclaimed'),{retryAfter:5});
+          if(!created)throw Object.assign(problem(429,'MCP session capacity reached; no reclaimable idle sessions; retry later'),{retryAfter:5});
           const id=created.id;
           return respond(res,200,{jsonrpc:'2.0',id:msg.id,result:{protocolVersion:selected,capabilities:{tools:{}},serverInfo:{name:'cnb-mcp-gateway',version:'2.0.0-candidate'}}},{'Mcp-Session-Id':id});
         }

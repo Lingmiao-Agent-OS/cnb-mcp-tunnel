@@ -3,10 +3,10 @@
 const $=id=>document.getElementById(id);
 const tabs=[...document.querySelectorAll('[data-tab]')];
 const labels={ready:'就绪',available:'可接入',starting:'连接中',retrying:'重连中',disabled:'已停用',stopping:'停止中',blocked:'已阻塞'};
-const eventLabels={'administrator password changed':'管理员密码已修改','public MCP URL updated':'MCP 对外服务地址已更新'};
+const eventLabels={'administrator password changed':'管理员密码已修改','public MCP URL updated':'MCP 对外服务地址已更新','HTTP session limits updated':'HTTP 会话容量已更新'};
 let token='',editing=null,connections=[],events=[],endpoint=null,endpointSource='unset',activeTab='overview';
-let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false;
-let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false,endpointBusy=false;
+let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false,sessionDirty=false;
+let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false,endpointBusy=false,sessionBusy=false;
 let confirmation=null,toastTimer=null;
 const fmt=value=>Number.isFinite(value)?value.toLocaleString('zh-CN'):'—';
 const write=(id,value)=>{$(id).textContent=String(value);};
@@ -126,7 +126,7 @@ function clearEditor(){
   editing=null;$('entry-form').reset();notice('editor-message');
 }
 function loggedOut(message='',ok=false){
-  epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;endpointSource='unset';rowsKey='';logsKey='';limitDirty=false;
+  epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;endpointSource='unset';rowsKey='';logsKey='';limitDirty=false;sessionDirty=false;$('session-limit-form').reset();
   finishConfirmation();
   if($('endpoint-editor').open)$('endpoint-editor').close();
   $('endpoint-form').reset();notice('endpoint-message');
@@ -182,6 +182,12 @@ function renderConnections(){
     if(c.type==='tunnel')detail.append(node('div','conn-detail',c.tunnelId||'—'));
     cell(row,'类型',detail);
     cell(row,'状态',node('span','pill '+(ready(c)?'good':c.enabled?'bad':'muted'),labels[c.status]||c.status));
+    const sessionDetail=node('div','session-detail');
+    if(c.type==='http'){
+      const s=c.sessionStats;
+      sessionDetail.append(node('strong','',fmt(s.total)+' / '+fmt(s.limit)+' 会话'),node('div','','活跃 '+fmt(s.active)+' · 待初始化 '+fmt(s.initializing)),node('div','','过期 '+fmt(s.expired)+' · 容量回收 '+fmt(s.evicted)),node('div',s.rejected>0?'rejected':'','拒绝 '+fmt(s.rejected)));
+    }else sessionDetail.textContent='—';
+    cell(row,'HTTP 会话',sessionDetail);
     const actions=node('div','row-actions');
     actions.append(button('编辑',()=>edit(c)),button(c.enabled?'停用':'启用',async()=>{
       const current=epoch,execute=()=>api('/api/connections/'+c.id,'PATCH',{enabled:!c.enabled});
@@ -239,12 +245,21 @@ function updateMetrics(data){
   write('rss',Math.round(data.processRssBytes/1048576)+' MiB');
   write('http-count',fmt(connections.filter(x=>x.type==='http').length));write('tunnel-count',fmt(connections.filter(x=>x.type==='tunnel').length));
   renderEndpoint();
-  write('overview-active',c.active+' / '+c.limit);write('overview-queued',fmt(c.queued));write('overview-workers',fmt(h.workers));write('overview-sessions',fmt(h.sessions));
+  write('overview-active',c.active+' / '+c.limit);write('overview-queued',fmt(c.queued));write('overview-workers',fmt(h.workers));write('overview-sessions',fmt(h.sessions)+' / '+fmt(h.sessionLimit));
   const ratio=c.limit>0?Math.min(100,Math.round(c.active/c.limit*100)):0;
   $('progress-fill').style.width=ratio+'%';$('progress-track').setAttribute('aria-valuenow',String(ratio));
-  write('resource-active',fmt(c.active));write('resource-limit',fmt(c.limit));write('resource-queued',fmt(c.queued));write('resource-http',h.workers+' / '+(h.workerLimit??'—'));write('resource-session-count',fmt(h.sessions));
+  write('resource-active',fmt(c.active));write('resource-limit',fmt(c.limit));write('resource-queued',fmt(c.queued));write('resource-http',h.workers+' / '+(h.workerLimit??'—'));write('resource-session-count',fmt(h.sessions)+' / '+fmt(h.sessionLimit));
   write('gate-state','工具执行 '+c.active+' / '+c.limit+'，排队 '+c.queued+'；HTTP Worker '+h.workers+'，会话 '+h.sessions);
   if(!limitDirty&&document.activeElement!==$('limit'))$('limit').value=c.limit;
+  write('session-total',fmt(h.sessions)+' / '+fmt(h.sessionLimit));
+  write('session-active',fmt(h.activeSessions)+' / '+fmt(h.initializingSessions));
+  write('session-reclaimed',fmt(h.expiredSessions)+' / '+fmt(h.evictedSessions));
+  write('session-rejected',fmt(h.rejectedSessions));
+  write('session-policy','已初始化空闲 '+fmt(h.sessionIdleSeconds/60)+' 分钟过期；未初始化 '+fmt(h.initializationTimeoutSeconds)+' 秒过期，新握手保护 '+fmt(h.handshakeGraceSeconds)+' 秒。容量紧张时优先过期、再最长空闲回收；正在处理或排队的会话不回收。');
+  if(!sessionDirty&&!['session-account-limit','session-global-limit'].includes(document.activeElement?.id)){
+    $('session-account-limit').value=h.accountSessionLimit;
+    $('session-global-limit').value=h.sessionLimit;
+  }
   const r=data.resources;
   const bytes=value=>value==='unlimited'?'不限':Number.isFinite(value)?(value>=1073741824?(value/1073741824).toFixed(2)+' GiB':(value/1048576).toFixed(0)+' MiB'):'未知';
   const amount=value=>value==='unlimited'?'不限':Number.isFinite(value)?fmt(value):'未知';
@@ -258,7 +273,7 @@ async function refresh(){
   const current=epoch,serial=++refreshSerial;
   const data=await api('/api/overview');
   if(current!==epoch||serial!==refreshSerial||!token)return;
-  connections=data.connections;events=data.logs;endpoint=data.publicMcpUrl||null;endpointSource=data.publicMcpUrlSource||'unset';
+  connections=data.connections.map(c=>({...c,sessionStats:c.type==='http'?{total:0,active:0,initializing:0,expired:0,evicted:0,rejected:0,...(data.http.accountSessions?.[c.id]||{}),limit:data.http.accountSessionLimit}:null}));events=data.logs;endpoint=data.publicMcpUrl||null;endpointSource=data.publicMcpUrlSource||'unset';
   updateMetrics(data);
   if(activeTab==='connections')renderConnections();
   if(activeTab==='logs')renderLogs();
@@ -330,6 +345,19 @@ $('limit-form').addEventListener('submit',async event=>{
   try{
     await api('/api/settings','PATCH',{limit:Number($('limit').value)});limitDirty=false;notice('message','资源设置已保存',true);await refresh();
   }catch(error){showError(error);}finally{limitBusy=false;submit.disabled=false;}
+});
+for(const id of ['session-account-limit','session-global-limit'])$(id).addEventListener('input',()=>{sessionDirty=true;});
+$('session-limit-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(sessionBusy||!checkForm(event.currentTarget,'message'))return;
+  const perAccount=Number($('session-account-limit').value),global=Number($('session-global-limit').value);
+  if(global<perAccount){showError(new Error('全局会话上限不得小于单账号会话上限'));return;}
+  sessionBusy=true;const current=epoch,submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;
+  try{
+    const saved=await api('/api/settings/sessions','PATCH',{perAccount,global});
+    if(current!==epoch)return;
+    sessionDirty=false;$('session-account-limit').value=saved.perAccount;$('session-global-limit').value=saved.global;
+    notice('message','会话容量已保存，无需重启',true);await refresh();
+  }catch(error){if(current===epoch)showError(error);}finally{sessionBusy=false;submit.disabled=false;}
 });
 $('password-form').addEventListener('submit',async event=>{
   event.preventDefault();if(passwordBusy||!checkForm(event.currentTarget,'message'))return;
