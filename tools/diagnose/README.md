@@ -84,9 +84,9 @@ python3 cnb-tunnel-diagnose.py \
 
 ## 源码依据
 
-- 基准主干：https://github.com/ripotala2024/cnb-mcp-tunnel/tree/758d4a9c9c137e2362bf4d3eb1d1576da3d4a867
-- smoke：https://github.com/ripotala2024/cnb-mcp-tunnel/blob/758d4a9c9c137e2362bf4d3eb1d1576da3d4a867/scripts/smoke-mcp.py
-- 工作区：https://github.com/ripotala2024/cnb-mcp-tunnel/blob/758d4a9c9c137e2362bf4d3eb1d1576da3d4a867/scripts/native-git.mjs
+- 基准主干：https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/tree/758d4a9c9c137e2362bf4d3eb1d1576da3d4a867
+- smoke：https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/blob/758d4a9c9c137e2362bf4d3eb1d1576da3d4a867/scripts/smoke-mcp.py
+- 工作区：https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/blob/758d4a9c9c137e2362bf4d3eb1d1576da3d4a867/scripts/native-git.mjs
 - doctor 源码：https://github.com/openai/tunnel-client/blob/v0.0.22/cmd/client/doctor_command.go
 - 健康组件：https://github.com/openai/tunnel-client/blob/v0.0.22/docs/health.md
 - CNB API：https://docs.cnb.cool/zh/develops/openapi.html

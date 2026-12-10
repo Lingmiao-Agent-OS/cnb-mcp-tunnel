@@ -15,7 +15,7 @@ chmod 600 .env.gateway
 docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
 ```
 
-访问 `http://127.0.0.1:8082/admin`，用户名固定 `admin`，密码为首次配置的 `GATEWAY_ADMIN_PASSWORD`（旧版 `GATEWAY_ADMIN_TOKEN` 可作初始密码）。密码修改后以持久化密码为准，旧环境变量不会恢复密码。远程服务器建议 SSH 端口转发；公网使用新版 Nginx 模板暴露根 MCP 路径、兼容 `/mcp` 和精确 OAuth 路由。管理员保存一次可信 HTTPS 域名后，ChatGPT 添加自定义 MCP 服务器使用根域名并选 OAuth。详见 [ChatGPT 网页接入](docs/chatgpt-web-oauth.md)。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
+访问 `http://127.0.0.1:8082/admin`，用户名固定 `admin`，密码为首次配置的 `GATEWAY_ADMIN_PASSWORD`（旧版 `GATEWAY_ADMIN_TOKEN` 可作初始密码）。密码修改后以持久化密码为准，旧环境变量不会恢复密码。远程服务器建议 SSH 端口转发；公网使用新版 Nginx 模板暴露根 MCP 路径、兼容 `/mcp` 和精确 OAuth 路由。管理员保存一次可信 HTTPS 域名后，ChatGPT 添加自定义 MCP 服务器使用根域名并选 OAuth。详见 [ChatGPT 网页接入](docs/chatgpt-web-oauth.md)。每次执行上述 up 命令会重新检查镜像标签并在有变化时重建容器，保留命名卷。`docker compose restart` 不会更新镜像。可设置 `CNB_MCP_IMAGE` 为完整镜像名及 `sha-<完整提交 SHA>` 标签或 digest 固定版本；不设置默认 `ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest`。升级前确认无活跃任务，备份数据卷和原始主密钥，避免 `down -v`。详细操作见 [Compose 部署与升级](docs/gateway-v2.md#docker-compose-安装与升级)。
 
 运行概览默认自动识别 MCP URL，可从接入服务卡片按需修改；资源设置仅调整并发（默认 32，可设 1–128）及查看资源。Compose 默认限制 4 核、4GiB RAM、无额外 Swap、2048 任务；HTTP Worker 上限默认 64，均可通过 .env.gateway 中对应配置调整。已有后台保存的并发和地址优先于环境变量。未配置公网地址时展示当前访问地址作为参考。参见 [团队部署及扩容](docs/gateway-team-resources.md)。
 
@@ -162,9 +162,9 @@ node scripts/test-native-git.mjs
 
 GitHub Actions 的 `Build and publish GHCR image` 在 main 的镜像相关文件变动或手动触发时，分别使用原生 AMD64 / ARM64 runner 构建，执行离线 MCP initialize / tools/list（256Mi 必须通过；128Mi 非阻塞测试），之后发布 multi-arch manifest。该离线测试不包含真实 OpenAI 隧道、真实 CNB API 或大日志负载，不可据此保证 128Mi 长期运行。
 
-- 目标镜像：`ghcr.io/ripotala2024/cnb-mcp-tunnel:latest`
+- 目标镜像：`ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest`
 - 精确构建标签：`sha-<完整 Git commit SHA>`
-- 构建结果：https://github.com/ripotala2024/cnb-mcp-tunnel/actions
+- 构建结果：https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/actions
 - 默认 GHCR 新包为 private；若保持私有，在 Kuboard 创建 `ghcr-pull` 镜像仓库凭据（GitHub 用户名 + classic PAT read:packages），在 Deployment 启用 imagePullSecrets。不要把 PAT 写入 Git。只有明确需要时才在 GitHub Package settings 手动设为 Public。
 - Kuboard：创建 `cnb-tunnel-chatgpt` 命名空间，导入 `deploy/kuboard-secret-template.yaml`（仅在 Kuboard 内替换三个占位参数），再导入 `deploy/instance-template.yaml`。两者的 user01 名称必须匹配；如希望单次导入，用 `deploy/kuboard-instance.yaml`，已存在同名 Secret/Deployment 时先确认更新范围。
 - 默认 256Mi，128Mi 实验时只调整 Deployment 的 memory limit；用 `kubectl top pod -n cnb-tunnel-chatgpt` 和 `kubectl describe pod -n cnb-tunnel-chatgpt <pod>` 观察实际负载及 OOMKilled。建议覆盖工具发现、实际仓库查询、日志读取等操作后再降低内存。也可在真实环境中读取 cgroup v2 memory.peak。没有测试通过前，不以 128Mi 作为生产承诺。

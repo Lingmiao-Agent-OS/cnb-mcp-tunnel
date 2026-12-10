@@ -30,7 +30,7 @@ EOF
 chmod 600 "$tmp/.env.gateway"
 compose() { docker compose -p "$project" --env-file "$tmp/.env.gateway" -f "$tmp/docker-compose.gateway.yml" "$@"; }
 unset CNB_MCP_IMAGE
-compose config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["cnb-mcp-gateway"]; assert s["image"]=="ghcr.io/ripotala2024/cnb-mcp-tunnel:latest"; assert s["pull_policy"]=="always"; assert s["volumes"][0]["target"]=="/gateway-data"; assert s["ports"][0]["host_ip"]=="127.0.0.1"'
+compose config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["cnb-mcp-gateway"]; assert s["image"]=="ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest"; assert s["pull_policy"]=="always"; assert s["volumes"][0]["target"]=="/gateway-data"; assert s["ports"][0]["host_ip"]=="127.0.0.1"'
 docker run -d --name "$registry" -p 127.0.0.1::5000 registry:2 >/dev/null
 port="$(docker port "$registry" 5000/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n1)"
 test -n "$port"

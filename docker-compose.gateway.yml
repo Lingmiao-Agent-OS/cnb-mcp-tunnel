@@ -2,7 +2,7 @@
 name: cnb-mcp-gateway
 services:
   cnb-mcp-gateway:
-    image: ${CNB_MCP_IMAGE:-ghcr.io/ripotala2024/cnb-mcp-tunnel:latest}
+    image: ${CNB_MCP_IMAGE:-ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest}
     pull_policy: always
     command: [gateway]
     restart: unless-stopped

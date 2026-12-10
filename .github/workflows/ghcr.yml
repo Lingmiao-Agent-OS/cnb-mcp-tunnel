@@ -15,7 +15,7 @@ concurrency:
   group: ghcr-main
   cancel-in-progress: false
 env:
-  IMAGE: ghcr.io/ripotala2024/cnb-mcp-tunnel
+  IMAGE: ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel
 jobs:
   build:
     strategy:

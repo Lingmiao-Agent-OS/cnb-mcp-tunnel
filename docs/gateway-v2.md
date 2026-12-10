@@ -41,7 +41,7 @@ Open http://127.0.0.1:8082 and enter the admin token. Docker Compose users shoul
 
 ## Docker Compose 安装与升级
 
-使用 Docker Compose V2 插件，默认 GHCR 镜像 ghcr.io/ripotala2024/cnb-mcp-tunnel:latest，AMD64/ARM64 均由发布流水线测试后才更新 manifest。若仓库包非公开，需要先登录 GHCR；不把仓库访问令牌写进 Compose 文件。仅用于独立内部测试，不能与旧部署使用同一个 Tunnel ID。
+使用 Docker Compose V2 插件，默认 GHCR 镜像 ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest，AMD64/ARM64 均由发布流水线测试后才更新 manifest。若仓库包非公开，需要先登录 GHCR；不把仓库访问令牌写进 Compose 文件。仅用于独立内部测试，不能与旧部署使用同一个 Tunnel ID。
 
 首次安装：
 

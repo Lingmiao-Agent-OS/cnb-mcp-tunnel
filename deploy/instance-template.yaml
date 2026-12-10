@@ -41,7 +41,7 @@ spec:
             sizeLimit: 2Gi
       containers:
         - name: cnb-mcp
-          image: ghcr.io/ripotala2024/cnb-mcp-tunnel:latest
+          image: ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest
           imagePullPolicy: Always
           envFrom:
             - secretRef:
