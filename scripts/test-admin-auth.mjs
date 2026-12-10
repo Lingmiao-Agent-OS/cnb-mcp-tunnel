@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createGateway } from './gateway.mjs';
 import { createAdminAuth } from './admin-auth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
@@ -22,7 +23,22 @@ try{
   assert.equal((await api('/api/overview','GET',undefined,old)).status,401,'legacy raw token is no longer an admin bearer');
   assert.equal((await login(old,'other')).status,401);
   assert.equal((await login('wrong-password-123456')).status,401);
-  assert.equal((await api('/admin')).status,200);
+  for(const route of ['/admin','/admin/']){
+    const page=await api(route);assert.equal(page.status,200);
+    const markup=await page.text(),csp=page.headers.get('content-security-policy');
+    const embedded=markup.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert(embedded&&embedded.includes('adminReady'));
+    assert(!/<script\b[^>]*\bsrc=/i.test(markup));
+    const hash=createHash('sha256').update(embedded,'utf8').digest('base64');
+    assert(csp.includes("script-src 'sha256-"+hash+"'"));
+    assert(csp.includes("form-action 'none'")&&!/script-src[^;]*unsafe-inline/.test(csp));
+    assert.equal(page.headers.get('cache-control'),'no-store');
+  }
+  assert.equal((await api('/')).status,401);
+  for(const route of ['/admin.js','/admin/admin.js']){
+    const script=await api(route);assert.equal(script.status,200);assert.match(script.headers.get('content-type'),/javascript/);
+  }
+  console.log('PASS: admin HTML embeds exact CSP-hashed JavaScript, root remains MCP, legacy script routes work');
   const first=await login(old);assert.equal(first.status,200);const a=(await first.json()).sessionToken;
   const b=(await(await login(old)).json()).sessionToken;assert.notEqual(a,b);
   assert.match(a,/^adm_/);

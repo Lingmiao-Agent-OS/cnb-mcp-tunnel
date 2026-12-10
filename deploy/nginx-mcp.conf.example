@@ -55,7 +55,8 @@ server {
     # Optional admin access at https://your-domain/admin:
     # enable ONLY behind your trusted administrative network or another
     # independently authenticated reverse proxy. Substitute actual trusted CIDRs.
-    # location ~ ^/(admin(/|/admin\.js)?|admin\.js|api/.*)$ {
+    # The /admin HTML embeds a CSP-hashed script; no separate JS route needed.
+    # location ~ ^/(admin/?|api/.*)$ {
     #     allow 127.0.0.1;
     #     # allow YOUR_ADMIN_NETWORK;
     #     deny all;

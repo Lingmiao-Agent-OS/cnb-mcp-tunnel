@@ -4,18 +4,58 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createServer, request as proxyRequest } from 'node:http';
 import { chromium } from 'playwright';
 import { createGateway } from './gateway.mjs';
 
 const root=await fs.mkdtemp(join(tmpdir(),'gateway-ui-'));
 const output=process.env.UI_OUTPUT||'gateway-ui-screenshots';
 const adminToken='browser-fixture-'+'a'.repeat(32);
-let browser,gateway,page;
+let browser,gateway,page,proxy;
 try{
   await fs.mkdir(output,{recursive:true});
   gateway=await createGateway({root,keyHex:'45'.repeat(32),adminToken,publicUrl:null,launch:env=>spawn(process.execPath,['-e',"require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.env.HEALTH_LISTEN_ADDR.split(':')[1]),'127.0.0.1')"],{env,detached:true,stdio:'ignore'})});
   gateway.server.listen(0,'127.0.0.1');await once(gateway.server,'listening');
+  // Reproduce an exact-path admin reverse proxy: the HTML and JSON API
+  // are reachable, but neither old nor new standalone script path is routed.
+  const proxyHits=[];
+  proxy=createServer((req,res)=>{
+    const path=new URL(req.url,'http://localhost').pathname;
+    proxyHits.push({path,method:req.method,query:new URL(req.url,'http://localhost').search!==''});
+    if(path!=='/admin'&&path!=='/admin/'&&!path.startsWith('/api/')){
+      res.writeHead(404,{'Content-Type':'text/plain'});return res.end('not routed');
+    }
+    const upstream=proxyRequest({hostname:'127.0.0.1',port:gateway.server.address().port,path:req.url,method:req.method,headers:req.headers},response=>{
+      res.writeHead(response.statusCode,response.headers);response.pipe(res);
+    });
+    upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+    req.pipe(upstream);
+  });
+  proxy.listen(0,'127.0.0.1');await once(proxy,'listening');
+  const adminOrigin='http://127.0.0.1:'+proxy.address().port;
   browser=await chromium.launch({headless:true});
+  assert.equal((await fetch(adminOrigin+'/admin/admin.js')).status,404);
+  assert.equal((await fetch(adminOrigin+'/admin.js')).status,404);
+  proxyHits.length=0;
+  // A blocked script must never submit a password or enable the login button.
+  const blocked=await browser.newPage({viewport:{width:900,height:720}});
+  try{
+    await blocked.route('**/admin',async route=>{
+      const response=await route.fetch();
+      const headers={...response.headers(),'content-security-policy':"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; form-action 'none'"};
+      await route.fulfill({response,headers});
+    });
+    await blocked.goto(adminOrigin+'/admin');
+    assert(await blocked.locator('#login').isDisabled());
+    assert(await blocked.locator('#admin-token').isDisabled());
+    assert.equal(await blocked.locator('html').getAttribute('data-admin-ready'),null);
+    assert((await blocked.locator('#login-message').textContent()).includes('初始化'));
+    assert.equal(await blocked.locator('#login-form').getAttribute('method'),'post');
+    assert.equal(await blocked.locator('#admin-token').getAttribute('name'),null);
+    await blocked.screenshot({path:join(output,'21-admin-bootstrap-blocked.png'),fullPage:true});
+    assert(!proxyHits.some(hit=>hit.method==='POST'||hit.query));
+  }finally{await blocked.close();}
+  proxyHits.length=0;
   page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
   const errors=[],nativeDialogs=[];page.on('pageerror',e=>errors.push(e.message));
   page.on('dialog',dialog=>{nativeDialogs.push(dialog.type());void dialog.dismiss();});
@@ -47,7 +87,9 @@ try{
     assert.equal(await page.locator('#tab-'+name).getAttribute('aria-selected'),'true');
     await noOverflow();
   }
-  await page.goto('http://127.0.0.1:'+gateway.server.address().port+'/admin');
+  await page.goto(adminOrigin+'/admin');
+  await page.waitForFunction(()=>document.documentElement.dataset.adminReady==='true');
+  assert(await page.locator('#login').isEnabled());
   await centered();await snap('01-login-desktop');
   await page.setViewportSize({width:390,height:844});await centered();await snap('02-login-mobile');
   await page.setViewportSize({width:320,height:640});await centered();
@@ -215,9 +257,11 @@ try{
   await centered();await page.locator('#admin-token').fill(newPassword);await page.locator('#login').click();
   await page.locator('#dashboard').waitFor({state:'visible'});assert(await page.locator('#panel-overview').isVisible());
   await page.locator('#logout').click();await page.locator('#auth').waitFor({state:'visible'});
+  assert(proxyHits.some(hit=>hit.path==='/api/admin/login'&&hit.method==='POST'));
+  assert(!proxyHits.some(hit=>hit.path==='/admin/admin.js'||hit.path==='/admin.js'||(hit.path==='/admin'&&hit.query)),'no separate script request or credential URL');
   assert.deepEqual(errors,[]);assert.deepEqual(nativeDialogs,[],'browser-native dialog must never open');assert.equal(await page.evaluate(()=>window.__nativeInvalidCount),0,'no native validation event');
-  console.log('PASS: centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, compact home endpoint editor/save/cancel/clear, no endpoint card under resources, fallback/copy, 32 default and 48 configured concurrency, custom confirmation cancel/error/pending/rotation/disable, toast, zero native dialogs/validation bubbles, resource settings, password change and logout');
+  console.log('PASS: exact /admin reverse proxy with both JS routes denied, CSP blocked-script fail-closed, centered desktop/mobile login, wrong password, password toggle, keyboard tabs, five isolated panels, CRUD, filters, modal credential handling, responsive geometry, logs, compact home endpoint editor/save/cancel/clear, no endpoint card under resources, fallback/copy, 32 default and 48 configured concurrency, custom confirmation cancel/error/pending/rotation/disable, toast, zero native dialogs/validation bubbles, resource settings, password change and logout');
 }catch(error){
   if(page)await page.screenshot({path:join(output,'failure.png'),fullPage:true}).catch(()=>{});
   throw error;
-}finally{await browser?.close();await gateway?.close();await fs.rm(root,{recursive:true,force:true});}
+}finally{await browser?.close();if(proxy?.listening)await new Promise(resolve=>proxy.close(resolve));await gateway?.close();await fs.rm(root,{recursive:true,force:true});}

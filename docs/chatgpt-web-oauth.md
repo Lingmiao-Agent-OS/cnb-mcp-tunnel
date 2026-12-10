@@ -3,7 +3,7 @@
 ## 最短流程
 
 1. 更新网关镜像及反向代理配置（见 deploy/nginx-mcp.conf.example）。保留原 .env.gateway、GATEWAY_MASTER_KEY、gateway-data 命名卷。旧 /mcp 和 Tunnel 继续可用。
-2. 管理入口改为 https://你的域名/admin；根路径现在是 MCP，不再是管理页面。默认公网反代仅暴露 MCP 和必要的 OAuth 路由；管理员通过 SSH 端口转发或明确受限的 /admin、/admin/admin.js、/api/* 路由访问。
+2. 管理入口改为 https://你的域名/admin；根路径现在是 MCP，不再是管理页面。默认公网反代仅暴露 MCP 和必要的 OAuth 路由；管理员通过 SSH 端口转发或明确受限的 /admin、/api/* 路由访问。
 3. 管理员在「运行概览 → 接入服务 → 启用 OAuth」保存一次真实 HTTPS 根域名。若已经保存旧 /mcp 地址，会自动规范化为根域名。GATEWAY_PUBLIC_MCP_URL 也可作为首次配置，已保存值优先。未明确配置时仅显示浏览器推导的地址，不能据此信任请求 Host 或签发 OAuth 令牌。
 4. 接入管理新增 HTTP MCP 接入，每人绑定自己的 CNB Token，安全分发独立 MCP 访问密钥。
 5. ChatGPT 网页 https://chatgpt.com/plugins → + → 添加自定义 MCP 服务器：填写名称 CNB 和 HTTPS 根域名，选择 OAuth；先重试元数据发现。优先选择 CIMD，也可选择 DCR，均无需手填 client ID/secret。创建并安装插件，第一次授权在本服务的 /oauth/authorize 页面输入 MCP 访问密钥，而不是 CNB Token 或管理员密码。
@@ -17,7 +17,7 @@
 - /.well-known/oauth-protected-resource：根资源发现；/.well-known/oauth-protected-resource/mcp：旧入口发现。
 - /.well-known/oauth-authorization-server：发现授权服务器，issuer 为明确保存的 HTTPS origin。根资源的末尾斜杠等价；根和 /mcp OAuth audience 分别绑定。
 - /oauth/authorize、/oauth/token、/oauth/register、/oauth/revoke：OAuth 授权码/刷新、DCR 和撤销。
-- /admin、/admin/admin.js：管理页面和脚本。/api/* 管理接口，仍需管理员会话；默认公网 Nginx 拒绝管理路径。不要把旧 / 路由的管理登录当成 MCP。生产按实际网络和访问控制调整代理。
+- /admin：自包含管理页面（脚本嵌入 HTML，并由 CSP 哈希精确授权，不需要单独的脚本反代路径）；/admin/admin.js、/admin.js 保留旧客户端兼容。/api/* 管理接口，仍需管理员会话；默认公网 Nginx 拒绝管理路径。不要把旧 / 路由的管理登录当成 MCP。生产按实际网络和访问控制调整代理。
 - /healthz、/readyz：内部健康检查。禁止在 URL 携带任何访问密钥。
 
 反向代理必须保留请求方法、Authorization、MCP Session/Protocol 头，使用可信 TLS 证书，不记录 query/Authorization/请求体。OAuth authorize 的正常 query 要保留，MCP 入口禁止 query。更新 Nginx 文件后先 nginx -t 再 reload；只更新镜像不会自动修改宿主代理。
@@ -48,3 +48,7 @@ scripts/test-compose-gateway.sh：实际 Nginx HTTPS + 测试 CA，通过 DCR、
 - https://developers.openai.com/plugins/build/auth
 - https://developers.openai.com/api/docs/guides/custom-mcp-server
 - https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning
+
+## /admin 登录故障排查
+
+若页面能打开但点击登录时浏览器出现 form-action 'none' 的 CSP 报错，说明原生提交被拦截，需先检查 JS 是否正常初始化；不应修改为允许原生表单提交。新版 /admin HTML 内嵌可信静态 JS 并声明精确 SHA-256 CSP 哈希，避免旧反代只允许 /admin 而没有 /admin/admin.js 的问题。脚本未执行前登录控件保持禁用，表单使用 POST、凭据输入没有 name，避免密码出现在 URL。登录由 JS 向 /api/admin/login 发送 JSON；该 API 仍须在受保护的管理代理中正确转发。额外代理 CSP 必须允许此精确脚本哈希，不能覆盖成只允许外部 self 脚本。不要使用 unsafe-inline 或移除 form-action 'none'。浏览器控制台 Network 检查 /admin 返回 HTML、POST /api/admin/login 返回 JSON；不要共享带密码或 Token 的截图。部署时刷新浏览器，保留原主密钥和数据卷。

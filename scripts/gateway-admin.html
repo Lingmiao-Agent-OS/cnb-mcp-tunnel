@@ -64,11 +64,11 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:#c25743;backgrou
     <div class="brand login-brand"><span class="brand-mark"><svg class="ico"><use href="#i-brand"/></svg></span><div class="brand-copy"><h1>CNB MCP Gateway</h1><p>统一接入 · 集中管理</p></div></div>
     <section class="login-card" aria-labelledby="login-title">
       <div class="login-heading"><h2 id="login-title">管理员登录</h2><p>登录后管理 MCP 接入与网关资源。</p></div>
-      <p id="login-message" class="notice" role="status"></p>
-      <form novalidate id="login-form" class="stack">
-        <label class="field">用户名<input id="admin-user" name="username" value="admin" autocomplete="username" readonly></label>
-        <label class="field">密码<span class="password-wrap"><input id="admin-token" name="password" type="password" autocomplete="current-password" placeholder="请输入管理员密码" required><button id="toggle-password" type="button" class="password-toggle" aria-label="显示密码" aria-pressed="false">显示</button></span></label>
-        <button id="login" class="primary" type="submit">登录</button>
+      <p id="login-message" class="notice" role="status">管理页面正在初始化。如提示持续显示，请刷新页面或检查反向代理的内容安全策略（CSP）。</p>
+      <form novalidate method="post" id="login-form" class="stack">
+        <label class="field">用户名<input id="admin-user" value="admin" autocomplete="username" readonly disabled></label>
+        <label class="field">密码<span class="password-wrap"><input id="admin-token" type="password" autocomplete="current-password" placeholder="请输入管理员密码" required disabled><button id="toggle-password" type="button" disabled class="password-toggle" aria-label="显示密码" aria-pressed="false">显示</button></span></label>
+        <button id="login" class="primary" type="submit" disabled>登录</button>
       </form>
       <div class="login-footnote"><svg class="ico"><use href="#i-shield"/></svg><span>仅管理员可访问管理后台</span></div>
     </section>
@@ -174,6 +174,6 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:#c25743;backgrou
   <div class="dialog-body stack"><div><span class="eyebrow">MCP 服务地址</span><div class="endpoint-box"><code id="mcp-url"></code></div></div><label class="field">Bearer Token<span class="secret-row"><input id="issued-token" readonly autocomplete="off"><button id="copy-issued" type="button" class="secondary">复制</button></span></label><div class="dialog-alert">密钥仅展示一次。请勿放入 URL、日志、源码或插件 ZIP。关闭后无法再次读取，可重新签发；旧会话将失效。ChatGPT 网页端选择 OAuth，首次授权时输入此密钥；其他客户端可直接使用 Bearer。</div><p id="issued-message" class="muted" role="status"></p></div>
   <div class="dialog-footer"><button id="hide-issued" type="button" class="primary">已保存，关闭</button></div>
 </dialog>
-<script src="/admin/admin.js"></script>
+<!-- GATEWAY_ADMIN_SCRIPT -->
 </body>
 </html>

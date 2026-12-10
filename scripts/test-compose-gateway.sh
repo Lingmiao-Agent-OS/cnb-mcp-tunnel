@@ -140,3 +140,41 @@ if docker logs "$proxy" 2>&1 | grep -F -q 'token=synthetic'; then
   exit 1
 fi
 echo "PASS: public HTTPS exposes MCP and OAuth allowlist, rejects missing/wrong authentication and query credentials, admin routes remain private"
+
+
+# Reproduce a trusted admin proxy that exposes only /admin and /api/*.
+# This isolated nginx listener already passed the public admin-deny checks.
+python3 - "$tmp/nginx.conf" <<'PY_ADMIN'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+needle = '    location / { return 404; }'
+assert needle in s
+# Reuse the existing loopback upstream; never touch any deployment config.
+import re
+upstream = re.search(r'proxy_pass (http://127\.0\.0\.1:\d+);', s).group(1)
+p.write_text(s.replace(needle, '    location = /admin { allow 127.0.0.1; deny all; proxy_pass '+upstream+'; }\n    location ^~ /api/ { allow 127.0.0.1; deny all; proxy_pass '+upstream+'; }\n'+needle))
+PY_ADMIN
+docker exec "$proxy" nginx -t >/dev/null
+docker exec "$proxy" nginx -s reload >/dev/null
+for n in $(seq 1 20); do
+  if [ "$(tls_curl -o /dev/null -w '%{http_code}' "$secure/admin")" = 200 ]; then break; fi
+  sleep 1
+done
+tls_curl -f -D "$tmp/admin-headers" "$secure/admin" > "$tmp/admin.html"
+python3 - "$tmp/admin.html" "$tmp/admin-headers" <<'PY_ADMIN'
+import base64, hashlib, pathlib, re, sys
+html, headers = (pathlib.Path(x).read_text() for x in sys.argv[1:])
+script = re.search(r'<script>([\s\S]*?)</script>', html).group(1)
+sha = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+assert "script-src 'sha256-"+sha+"'" in headers
+assert "form-action 'none'" in headers
+assert not re.search(r'<script\b[^>]*\bsrc=',html)
+PY_ADMIN
+for route in /admin/admin.js /admin.js; do
+  test "$(tls_curl -o /dev/null -w '%{http_code}' "$secure$route")" = 404
+done
+python3 -c 'import json,sys; print(json.dumps({"username":"admin","password":sys.argv[1]}))' "$new_password" \
+  | tls_curl -f -H 'Content-Type: application/json' --data-binary @- "$secure/api/admin/login" \
+  | python3 -c 'import json,sys; assert json.load(sys.stdin)["sessionToken"].startswith("adm_")'
+echo "PASS: actual Nginx TLS admin exact-route HTML + hashed script and JSON login; legacy JS routes denied"
