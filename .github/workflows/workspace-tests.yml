@@ -61,6 +61,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Browser acceptance with synthetic data
         run: node scripts/test-gateway-browser.mjs
+      - name: OAuth real browser authorization over HTTPS
+        run: node scripts/test-oauth-browser.mjs
       - name: Upload acceptance screenshots
         if: always()
         uses: actions/upload-artifact@v4

@@ -237,13 +237,33 @@ export function createChatGptOAuth({root,getIssuer,getAccount,authenticateKey,fe
     return {client_id:id,client_id_issued_at:t,...(secret?{client_secret:secret,client_secret_expires_at:0}:{}),redirect_uris:p.redirect_uris,client_name:'ChatGPT',token_endpoint_auth_method:method,grant_types:['authorization_code','refresh_token'],response_types:['code'],scope:SCOPE};
   }
   function page(res,id,flow,message='',status=200,initialCookie=null){
-    const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'"}; 
+    // A native HTML form POST under no-referrer serializes Origin as null
+    // (Fetch standard). strict-origin retains the same HTTPS Origin without
+    // exposing authorization query parameters in Referer. OAuth callbacks
+    // still use no-referrer. Never weaken the Origin or flow-cookie checks.
+    const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'"}; 
     if(initialCookie)headers['Set-Cookie']=initialCookie;
     res.writeHead(status,headers);
     res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CNB MCP 授权</title><style>'+
     '*{box-sizing:border-box}body{margin:0;background:#f4f7fa;color:#172536;font:14px/1.65 system-ui,-apple-system,sans-serif;min-height:100vh;display:grid;place-items:center;padding:20px}main{max-width:440px;width:100%;background:white;border:1px solid #dfe6ee;border-radius:18px;padding:30px;box-shadow:0 16px 45px #1725360e}h1{font-size:23px;margin:0 0 8px}p{margin:10px 0;color:#536478;overflow-wrap:anywhere}label{display:block;font-weight:600;margin:20px 0 8px}input{width:100%;height:45px;padding:10px;border:1px solid #cbd6e2;border-radius:8px;font:inherit}button{border:1px solid #dfe6ee;border-radius:8px;padding:11px 16px;font:inherit;cursor:pointer;background:white;color:#43556a}button.primary{background:#087e77;border-color:#087e77;color:white;font-weight:650;flex:1}.actions{display:flex;gap:10px;margin-top:20px}.note{background:#f0f7f5;border-radius:10px;padding:12px;margin:16px 0;font-size:13px}.err{background:#fff0eb;color:#9f3f2e;padding:10px;border-radius:8px}small{display:block;color:#667589;margin-top:16px}button:focus-visible,input:focus-visible{outline:2px solid #087e77;outline-offset:3px}</style></head><body><main><h1>CNB MCP 授权</h1><p>授权 ChatGPT 使用你的独立 CNB 接入。</p><div class="note"><strong>服务地址</strong><br>'+escapeHtml(flow.resource)+'<br>权限：使用此接入对应的 CNB 工具</div>'+
     (message?'<p class="err" role="alert">'+escapeHtml(message)+'</p>':'')+
     '<form method="post" action="/oauth/authorize" novalidate><input type="hidden" name="flow" value="'+escapeHtml(id)+'"><label for="access-key">MCP 访问密钥</label><input id="access-key" type="password" name="access_key" autocomplete="off" maxlength="43" placeholder="请输入管理员分配的访问密钥"><div class="actions"><button type="submit" name="decision" value="deny">取消</button><button class="primary" type="submit" name="decision" value="allow">确认授权</button></div></form><small>不需要管理员账号或原始 CNB Token。密钥不会发送给 ChatGPT；ChatGPT 只接收本次授权的 OAuth 令牌。</small></main></body></html>');
+  }
+  function authorizationFailure(req,res,status,reason){
+    const messages={
+      origin_mismatch:'授权请求来源校验失败。请返回 ChatGPT 重新连接；若仍失败，请管理员检查反向代理是否覆盖了授权页的 Referrer-Policy 或 Origin 请求头。',
+      invalid_flow:'授权流程无效或已过期。请返回 ChatGPT 重新发起连接。',
+      missing_flow_cookie:'授权会话未能验证。请允许当前站点的 Cookie，并返回 ChatGPT 重新发起连接。',
+      invalid_form:'授权表单请求不完整。请返回 ChatGPT 重新发起连接。',
+    };
+    const description=messages[reason]||messages.invalid_form;
+    if(!String(req.headers.accept||'').includes('text/html')){
+      return send(res,status,{error:'invalid_request',error_description:description,reason});
+    }
+    // Human-facing failure page; no echoed credentials, headers, callback,
+    // state, flow ID or request URL. Do not redirect unverified requests.
+    res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"});
+    res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CNB MCP 授权未完成</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f7fa;color:#172536;font:14px/1.7 system-ui,sans-serif;padding:20px;box-sizing:border-box}main{width:100%;max-width:440px;box-sizing:border-box;padding:28px;background:white;border:1px solid #dfe6ee;border-radius:16px}h1{font-size:22px;margin:0 0 12px}p{color:#536478}code{font-size:12px;color:#657789}</style></head><body><main><h1>CNB MCP 授权未完成</h1><p role="alert">'+escapeHtml(description)+'</p><p>错误标识：<code>'+escapeHtml(reason)+'</code></p></main></body></html>');
   }
   function exchange(req,p){
     const client=tokenClient(req,p),t=now();
@@ -328,15 +348,16 @@ export function createChatGptOAuth({root,getIssuer,getAccount,authenticateKey,fe
         if(path!=='/oauth/authorize'&&url.search)fail('invalid_request');
         if(path==='/oauth/authorize'){
           rate('authorize-post',120);
-          if(req.headers.origin!==undefined&&req.headers.origin!==issuer)fail('invalid_request',403);
+          if(req.headers.origin!==undefined&&req.headers.origin!==issuer)return authorizationFailure(req,res,403,'origin_mismatch');
           const p=await body(req,'application/x-www-form-urlencoded');synchronize();
           const id=p.flow;
-          if(!/^[A-Za-z0-9_-]{43}$/.test(id||''))fail('invalid_request');
+          if(!/^[A-Za-z0-9_-]{43}$/.test(id||''))return authorizationFailure(req,res,400,'invalid_form');
           const f=flows.get(id),proof=cookieValue(req.headers.cookie,cookieName(id));
-          if(!f||f.expires<=now()||f.issuer!==issuer||!proof||!equal(digest(proof),f.proofHash))fail('invalid_request',403);
+          if(!f||f.expires<=now()||f.issuer!==issuer)return authorizationFailure(req,res,403,'invalid_flow');
+          if(!proof||!equal(digest(proof),f.proofHash))return authorizationFailure(req,res,403,'missing_flow_cookie');
           const end=()=>{flows.delete(id);return {'Set-Cookie':cookie(id,'',0)};};
           if(p.decision==='deny')return redirect(res,f,{error:'access_denied'},end());
-          if(p.decision!=='allow')fail('invalid_request');
+          if(p.decision!=='allow')return authorizationFailure(req,res,400,'invalid_form');
           f.attempts++;
           const account=authenticateKey(p.access_key);
           if(!account){
