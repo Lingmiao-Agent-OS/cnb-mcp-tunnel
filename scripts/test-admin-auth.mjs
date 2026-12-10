@@ -59,6 +59,7 @@ try{
   const ssoKey='ab'.repeat(32),ssoOrigin='https://cnb-admin.example.test';
   const adminFrameOrigin='https://console.example.test';
   await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin:'*'}));
+  for(const value of ['https://*.example.test','https://console.example.test;','https://console.example.test/','https://user@console.example.test'])await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin:value}));
   await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),adminFrameOrigin}));
   await start({ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin});
   const headers={'X-Agent-OS-Admin-Key':ssoKey,'X-Agent-OS-Admin-User':'fixture-admin','X-Agent-OS-CSRF':'1'};
