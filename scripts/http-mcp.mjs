@@ -91,7 +91,7 @@ function openWorker(env, launch, timeoutMs) {
 }
 
 export function createHttpMcp({
-  envFor, authorize,
+  envFor, authorize, authChallenge=()=> 'Bearer', oauthEnabled=()=>false, allowedOrigin=()=>false,
   launch = env => spawn('/usr/local/bin/cnb-mcp.sh', [], { env, detached:true, stdio:['pipe','pipe','ignore'] }),
   idleMs = 10 * 60 * 1000, sessionMs = 30 * 60 * 1000, timeoutMs = 180000,
   maxWorkers = 64, maxSessions = 256, maxPending = 16,
@@ -174,19 +174,20 @@ export function createHttpMcp({
   return {
     stats:()=>({workers:[...accounts.values()].filter(s=>s.worker&&!s.worker.dead).length,workerLimit:maxWorkers,sessions:sessions.size}),
     invalidate,
-    async handle(req,res) {
+    async handle(req,res,path='/mcp') {
       try {
         // No browser CORS interface is offered; absent Origin is normal for
         // native clients. Browser callers are rejected even with a token.
-        if(req.headers.origin) throw problem(403,'Origin not allowed');
+        if(req.headers.origin&&!allowedOrigin(req.headers.origin)) throw problem(403,'Origin not allowed');
         if(closing) throw problem(503,'Gateway shutting down');
-        const entry=authorize(req.headers.authorization);
-        if(!entry) return respond(res,401,{error:'Unauthorized'},{'WWW-Authenticate':'Bearer'});
+        const entry=authorize(req.headers.authorization,path);
+        if(!entry) return respond(res,401,{error:'Unauthorized'},{'WWW-Authenticate':authChallenge(path,!!req.headers.authorization)});
         const sessionId=req.headers['mcp-session-id'];
         const version=req.headers['mcp-protocol-version'];
         if(version&&!VERSIONS.has(version)) throw problem(400,'Unsupported MCP protocol version');
         const session=sessionId?sessions.get(sessionId):null;
-        if(sessionId&&(!session||session.account!==entry.id)) throw problem(404,'Unknown MCP session');
+        const authIdentity=entry.oauthFamily||'direct';
+        if(sessionId&&(!session||session.account!==entry.id||session.authIdentity!==authIdentity||session.path!==path)) throw problem(404,'Unknown MCP session');
         if(session&&version&&version!==session.version) throw problem(400,'MCP protocol version mismatch');
         if(req.method==='GET') return respond(res,405,undefined,{Allow:'POST, DELETE'});
         if(req.method==='DELETE'){
@@ -199,7 +200,7 @@ export function createHttpMcp({
         if(!accept.includes('application/json')&&!accept.includes('*/*'))throw problem(406,'Accept application/json required');
         const msg=await read(req);
         // Check authorization again after the potentially slow request body.
-        if(authorize(req.headers.authorization)?.id!==entry.id)throw problem(401,'Connection disabled or changed');
+        if(authorize(req.headers.authorization,path)?.id!==entry.id)throw problem(401,'Connection disabled or changed');
         if(!msg||Array.isArray(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string'||(Object.hasOwn(msg,'id')&&!['number','string'].includes(typeof msg.id)))throw problem(400,'Invalid JSON-RPC message');
         const hasId=Object.hasOwn(msg,'id');
         if(msg.method==='initialize'&&hasId){
@@ -208,7 +209,7 @@ export function createHttpMcp({
           const selected=VERSIONS.has(msg.params.protocolVersion)?msg.params.protocolVersion:DEFAULT_VERSION;
           if(sessions.size>=maxSessions||[...sessions.values()].filter(s=>s.account===entry.id).length>=32)throw problem(429,'MCP session capacity reached');
           const id=randomUUID();
-          sessions.set(id,{account:entry.id,version:selected,initialized:false,last:Date.now()});
+          sessions.set(id,{account:entry.id,authIdentity,path,version:selected,initialized:false,last:Date.now()});
           return respond(res,200,{jsonrpc:'2.0',id:msg.id,result:{protocolVersion:selected,capabilities:{tools:{}},serverInfo:{name:'cnb-mcp-gateway',version:'2.0.0-candidate'}}},{'Mcp-Session-Id':id});
         }
         if(!session||sessions.get(sessionId)!==session)throw problem(400,'MCP session required');
@@ -222,16 +223,20 @@ export function createHttpMcp({
         if(!session.initialized)throw problem(400,'Send notifications/initialized first');
         if(!['tools/list','tools/call'].includes(msg.method))return respond(res,200,rpcError(msg.id,-32601,'Method not supported'));
         const result=await enqueue(entry,async s=>{
-          if(sessions.get(sessionId)!==session || authorize(req.headers.authorization)?.id!==entry.id)throw problem(401,'Session revoked');
+          if(sessions.get(sessionId)!==session || authorize(req.headers.authorization,path)?.id!==entry.id)throw problem(401,'Session revoked');
           const w=await worker(entry,s);
           // A deleted session may be revoked while a worker is initializing.
-          if(s.revoked||sessions.get(sessionId)!==session||authorize(req.headers.authorization)?.id!==entry.id)throw problem(401,'Session revoked');
+          if(s.revoked||sessions.get(sessionId)!==session||authorize(req.headers.authorization,path)?.id!==entry.id)throw problem(401,'Session revoked');
           return w.request(msg.method,msg.params);
         });
-        if(authorize(req.headers.authorization)?.id!==entry.id||sessions.get(sessionId)!==session)throw problem(401,'Session revoked');
+        if(authorize(req.headers.authorization,path)?.id!==entry.id||sessions.get(sessionId)!==session)throw problem(401,'Session revoked');
+        if(msg.method==='tools/list'&&oauthEnabled()&&Array.isArray(result.result?.tools)){
+          const securitySchemes=[{type:'oauth2',scopes:['mcp']}];
+          result.result={...result.result,tools:result.result.tools.map(tool=>({...tool,securitySchemes,_meta:{...tool._meta,securitySchemes}}))};
+        }
         return respond(res,200,{...result,id:msg.id});
       } catch(e) {
-        if(!res.headersSent)respond(res,e.status||502,{error:e.status?e.message:'MCP worker failed; operation outcome may be unknown. Inspect before retrying.'});
+        if(!res.headersSent)respond(res,e.status||502,{error:e.status?e.message:'MCP worker failed; operation outcome may be unknown. Inspect before retrying.'},e.status===401?{'WWW-Authenticate':authChallenge(path,true)}:{});
         else res.end();
       }
     },

@@ -222,8 +222,9 @@ function renderLogs(){
   $('logs').replaceChildren(fragment);write('log-count','显示 '+records.length+' / '+events.length+' 条事件');
 }
 function renderEndpoint(){
-  const automatic=location.origin+'/mcp';
-  const state=endpoint?'已指定 HTTPS 地址 · 尚未验证可达性':location.protocol==='https:'?'自动识别 · 当前 HTTPS 访问地址，尚未验证 MCP 可达性':'自动识别 · 当前 HTTP 访问地址（参考，适用于内网测试）';
+  const automatic=location.origin;
+  const state=endpoint?'OAuth 自动发现已启用 · 尚未验证公网可达性':location.protocol==='https:'?'自动识别 · 保存此 HTTPS 地址即可启用 OAuth':'自动识别 · 当前 HTTP 地址（参考，适用于内网测试）';
+  write('edit-endpoint',!endpoint&&location.protocol==='https:'?'启用 OAuth':'修改地址');
   for(const id of ['public-endpoint','overview-endpoint']){
     write(id,endpoint||automatic);$(id).classList.toggle('configured',!!endpoint);
     write(id+'-state',state);
@@ -297,8 +298,8 @@ for(const [buttonId,textId] of [['copy-overview-url','overview-endpoint'],['copy
 }
 $('edit-endpoint').addEventListener('click',()=>{
   if(endpointBusy||$('endpoint-editor').open)return;
-  $('endpoint-input').value=endpoint||'';
-  $('endpoint-input').placeholder=location.protocol==='https:'?location.origin+'/mcp':'https://example.com/mcp';
+  $('endpoint-input').value=endpoint||(location.protocol==='https:'?location.origin:'');
+  $('endpoint-input').placeholder=location.protocol==='https:'?location.origin:'https://example.com';
   renderEndpoint();notice('endpoint-message');$('endpoint-editor').showModal();$('endpoint-input').focus();
 });
 $('cancel-endpoint').addEventListener('click',()=>{if(!endpointBusy&&$('endpoint-editor').open)$('endpoint-editor').close();});
@@ -360,7 +361,7 @@ $('cancel').addEventListener('click',closeEditor);$('close-editor').addEventList
 $('editor').addEventListener('cancel',event=>{if(savingEntry)event.preventDefault();});
 $('editor').addEventListener('close',()=>{if(!$('editor').open)clearEditor();});
 function showIssued(value){
-  clearIssued();write('mcp-url',endpoint||location.origin+'/mcp');$('issued-token').value=value;
+  clearIssued();write('mcp-url',endpoint||location.origin);$('issued-token').value=value;
   if(!$('issued').open)$('issued').showModal();
 }
 $('issued').addEventListener('cancel',event=>event.preventDefault());

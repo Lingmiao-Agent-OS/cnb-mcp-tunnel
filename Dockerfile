@@ -18,7 +18,7 @@ RUN npm install -g --omit=dev "@cnbcool/cnb-cli@${CNB_CLI_VERSION}" \
 COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 scripts/cnb-mcp.sh /usr/local/bin/cnb-mcp.sh
 COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs scripts/request-gate.mjs scripts/http-mcp.mjs /usr/local/bin/
-COPY scripts/admin-auth.mjs scripts/public-mcp-url.mjs scripts/resource-limits.mjs scripts/gateway.mjs scripts/gateway-main.mjs scripts/gateway-admin.html scripts/gateway-admin.js /usr/local/bin/
+COPY scripts/admin-auth.mjs scripts/chatgpt-oauth.mjs scripts/public-mcp-url.mjs scripts/resource-limits.mjs scripts/gateway.mjs scripts/gateway-main.mjs scripts/gateway-admin.html scripts/gateway-admin.js /usr/local/bin/
 RUN install -d -m 0700 -o node -g node /git-workspaces /gateway-data
 ENV CNB_GIT_WORKSPACE_ROOT=/git-workspaces \
     CNB_GIT_WORKSPACE_QUOTA_MIB=2048 \

@@ -1,10 +1,10 @@
-# Place the log_format and limit_req_zone in nginx http context.
-# Put this server in the same http context. Replace the example domain and
-# certificate paths; use a trusted TLS certificate. Keep Compose bound to
-# 127.0.0.1:8082 and use SSH port-forward for the admin page.
-# Never add a generic location that proxies all gateway routes.
+# Place this in nginx http context; replace host and trusted TLS cert paths.
+# Gateway Compose remains bound to 127.0.0.1:8082.
+# Public MCP/OAuth only. Admin uses SSH forwarding or the separately
+# allowlisted /admin and /api routes below. Never proxy all paths publicly.
 log_format cnb_mcp_safe '$remote_addr $request_method $uri $status $request_time';
 limit_req_zone $binary_remote_addr zone=cnb_mcp_rate:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=cnb_oauth_rate:10m rate=10r/s;
 
 server {
     listen 443 ssl;
@@ -15,25 +15,52 @@ server {
     server_tokens off;
     access_log /var/log/nginx/cnb-mcp-access.log cnb_mcp_safe;
     error_log /var/log/nginx/cnb-mcp-error.log warn;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_buffering off;
+    proxy_request_buffering on;
+    proxy_read_timeout 240s;
+    proxy_send_timeout 240s;
 
-    location = /mcp {
-        # Credentials are accepted in the Authorization header only.
+    # Canonical root and old path; never redirect an authenticated MCP POST.
+    location = / {
         if ($args != "") { return 400; }
         limit_req zone=cnb_mcp_rate burst=40 nodelay;
         limit_req_status 429;
         client_max_body_size 2m;
-        proxy_pass http://127.0.0.1:8082/mcp;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header Authorization $http_authorization;
-        proxy_set_header Connection "";
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_buffering off;
-        proxy_request_buffering on;
-        proxy_read_timeout 240s;
-        proxy_send_timeout 240s;
+        proxy_pass http://127.0.0.1:8082;
+    }
+    location = /mcp {
+        if ($args != "") { return 400; }
+        limit_req zone=cnb_mcp_rate burst=40 nodelay;
+        limit_req_status 429;
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:8082;
+    }
+    location ~ ^/\.well-known/(oauth-protected-resource(/mcp)?|oauth-authorization-server)$ {
+        limit_req zone=cnb_oauth_rate burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8082;
+    }
+    location ~ ^/oauth/(register|authorize|token|revoke)$ {
+        limit_req zone=cnb_oauth_rate burst=30 nodelay;
+        limit_req_status 429;
+        client_max_body_size 64k;
+        proxy_pass http://127.0.0.1:8082;
     }
 
-    # /admin, /, /api/* and health endpoints are intentionally not public.
+    # Optional admin access at https://your-domain/admin:
+    # enable ONLY behind your trusted administrative network or another
+    # independently authenticated reverse proxy. Substitute actual trusted CIDRs.
+    # location ~ ^/(admin(/|/admin\.js)?|admin\.js|api/.*)$ {
+    #     allow 127.0.0.1;
+    #     # allow YOUR_ADMIN_NETWORK;
+    #     deny all;
+    #     proxy_pass http://127.0.0.1:8082;
+    # }
+
     location / { return 404; }
 }

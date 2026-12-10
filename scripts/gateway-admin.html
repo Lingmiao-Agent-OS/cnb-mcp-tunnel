@@ -150,13 +150,13 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:#c25743;backgrou
   <div class="dialog-footer"><button id="confirm-cancel" type="button" class="secondary" autofocus>取消</button><button id="confirm-submit" type="button" class="destructive">确认</button></div>
 </dialog>
 <dialog id="endpoint-editor" aria-labelledby="endpoint-title">
-  <div class="dialog-header"><div><h2 id="endpoint-title">MCP 服务地址</h2><p>通常自动识别当前访问地址即可，无需手动设置。</p></div></div>
+  <div class="dialog-header"><div><h2 id="endpoint-title">MCP 服务地址</h2><p>保存一次可信 HTTPS 域名即可开启 ChatGPT 网页 OAuth 自动发现。</p></div></div>
   <form novalidate id="endpoint-form">
     <div class="dialog-body stack">
       <div><span class="eyebrow">自动识别地址</span><div class="endpoint-box"><code id="endpoint-auto">—</code></div></div>
-      <label class="field">自定义 HTTPS 地址（选填）<input id="endpoint-input" type="url" maxlength="2048" placeholder="https://example.com/mcp"></label>
+      <label class="field">对外 HTTPS 地址<input id="endpoint-input" type="url" maxlength="2048" placeholder="https://example.com"></label>
       <p id="endpoint-source" class="endpoint-status-line">—</p>
-      <p class="form-note">仅在 MCP 对外域名与当前管理后台地址不同时设置。留空保存即恢复自动识别。自定义地址必须为 HTTPS，路径为 /mcp，不含密钥、查询参数或片段。保存地址不会改变反向代理或 TLS 配置。</p>
+      <p class="form-note">默认 MCP 为根路径，管理后台为 /admin，旧 /mcp 仍兼容。留空保存会关闭 OAuth 自动发现，并撤销现有 OAuth 授权；更换域名也需要重新授权。保存地址不会改变反向代理或 TLS 配置。</p>
       <p id="endpoint-message" class="notice" role="status"></p>
     </div>
     <div class="dialog-footer"><button id="cancel-endpoint" class="secondary" type="button">取消</button><button id="save-endpoint" class="primary" type="submit">保存地址</button></div>
@@ -171,9 +171,9 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:#c25743;backgrou
 </dialog>
 <dialog id="issued" aria-labelledby="issued-title">
   <div class="dialog-header"><div><h2 id="issued-title">MCP 访问凭据</h2><p>授权成功，请安全保存本次签发的密钥。</p></div></div>
-  <div class="dialog-body stack"><div><span class="eyebrow">MCP 服务地址</span><div class="endpoint-box"><code id="mcp-url"></code></div></div><label class="field">Bearer Token<span class="secret-row"><input id="issued-token" readonly autocomplete="off"><button id="copy-issued" type="button" class="secondary">复制</button></span></label><div class="dialog-alert">密钥仅展示一次。请勿放入 URL、日志、源码或插件 ZIP。关闭后无法再次读取，可重新签发；旧会话将失效。ChatGPT 私有插件固定密钥接入仍需实际验证。</div><p id="issued-message" class="muted" role="status"></p></div>
+  <div class="dialog-body stack"><div><span class="eyebrow">MCP 服务地址</span><div class="endpoint-box"><code id="mcp-url"></code></div></div><label class="field">Bearer Token<span class="secret-row"><input id="issued-token" readonly autocomplete="off"><button id="copy-issued" type="button" class="secondary">复制</button></span></label><div class="dialog-alert">密钥仅展示一次。请勿放入 URL、日志、源码或插件 ZIP。关闭后无法再次读取，可重新签发；旧会话将失效。ChatGPT 网页端选择 OAuth，首次授权时输入此密钥；其他客户端可直接使用 Bearer。</div><p id="issued-message" class="muted" role="status"></p></div>
   <div class="dialog-footer"><button id="hide-issued" type="button" class="primary">已保存，关闭</button></div>
 </dialog>
-<script src="/admin.js"></script>
+<script src="/admin/admin.js"></script>
 </body>
 </html>
