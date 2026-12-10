@@ -57,9 +57,17 @@ try{
   // The SSO path must not mint a local bearer, trust public headers, or authorize MCP.
   await gateway.close();gateway=undefined;
   const ssoKey='ab'.repeat(32),ssoOrigin='https://cnb-admin.example.test';
-  await start({ssoProxyKey:ssoKey,ssoOrigin});
+  const adminFrameOrigin='https://console.example.test';
+  await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin:'*'}));
+  await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),adminFrameOrigin}));
+  await start({ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin});
   const headers={'X-Agent-OS-Admin-Key':ssoKey,'X-Agent-OS-Admin-User':'fixture-admin','X-Agent-OS-CSRF':'1'};
   const callSso=(path,method='GET',extra={},body)=>fetch(origin+path,{method,headers:{...headers,...extra,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const csp=r=>r.headers.get('content-security-policy');
+  assert.match(csp(await api('/admin')),/frame-ancestors 'none';/);
+  assert.ok(csp(await callSso('/admin','GET',{'X-Agent-OS-CSRF':''})).includes('frame-ancestors '+adminFrameOrigin+';'));
+  assert.match(csp(await callSso('/admin','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})),/frame-ancestors 'none';/);
+  assert.match(csp(await callSso('/admin.js')),/frame-ancestors 'none';/);
   assert.equal((await api('/api/admin/session')).status,401);
   assert.equal((await callSso('/api/admin/session','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})).status,401);
   assert.equal((await callSso('/api/overview','GET',{'X-Agent-OS-Admin-User':''})).status,401);
@@ -79,6 +87,7 @@ try{
   await gateway.close();gateway=undefined;
   await start({});
   assert.equal((await callSso('/api/admin/session')).status,401,'SSO disabled by default');
+  assert.match(csp(await callSso('/admin')),/frame-ancestors 'none';/);
   // Deterministic idle expiry and rate limit using a fake clock.
   const isolated=join(root,'clock');await fs.mkdir(isolated);let time=0;
   const auth=await createAdminAuth({root:isolated,bootstrapPassword:old,atomicWrite:fs.writeFile,now:()=>time});
