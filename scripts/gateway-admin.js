@@ -64,6 +64,10 @@ async function api(path,method='GET',data){
   try{
     r=await fetch(path,{method,headers:{...(captured==='sso'?{'X-Agent-OS-CSRF':'1'}:captured?{Authorization:'Bearer '+captured}:{}),...(data!==undefined?{'Content-Type':'application/json'}:{})},...(data!==undefined?{body:JSON.stringify(data)}:{})});
   }catch{throw new Error('无法连接网关，请检查服务后重试');}
+  if(captured==='sso'&&captured===token&&(r.status===401||r.status===403)&&path!=='/api/admin/password'){
+    loggedOut('统一登录已失效或权限被撤销，请刷新页面重新认证');
+    throw new Error('统一登录已失效或权限被撤销，请刷新页面重新认证');
+  }
   let result;
   try{result=await r.json();}catch{throw new Error('服务返回异常，请刷新后重试');}
   if(!r.ok){
