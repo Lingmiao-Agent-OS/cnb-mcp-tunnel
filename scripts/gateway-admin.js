@@ -1,118 +1,261 @@
 'use strict';
-const $ = id => document.getElementById(id);
-let token = '', editing = null, connections = [], endpoint = null;
-function loggedOut(message=''){
-  token=''; editing=null; connections=[]; endpoint=null;
-  $('issued-token').value='';$('issued').hidden=true;
-  $('entry-form').reset();$('editor').hidden=true;$('password-form').reset();
-  $('connections').replaceChildren();$('logs').textContent='';
-  $('dashboard').hidden=true;$('logout').hidden=true;$('auth').hidden=false;
-  $('message').textContent=message;
+
+const $=id=>document.getElementById(id);
+const tabs=[...document.querySelectorAll('[data-tab]')];
+const labels={ready:'就绪',available:'可接入',starting:'连接中',retrying:'重连中',disabled:'已停用',stopping:'停止中',blocked:'已阻塞'};
+const eventLabels={'administrator password changed':'管理员密码已修改'};
+let token='',editing=null,connections=[],events=[],endpoint=null,activeTab='overview';
+let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false;
+let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false;
+const fmt=value=>Number.isFinite(value)?value.toLocaleString('zh-CN'):'—';
+const write=(id,value)=>{$(id).textContent=String(value);};
+function notice(id,message='',ok=false){
+  const el=$(id);el.textContent=message;el.classList.toggle('ok',ok);
 }
-const showError = error => { $('message').textContent = error.message || '请求失败'; };
-async function api(path, method = 'GET', data) {
-  const r = await fetch(path, { method, headers: { Authorization: 'Bearer ' + token, ...(data ? { 'Content-Type': 'application/json' } : {}) }, ...(data ? { body: JSON.stringify(data) } : {}) });
-  const result = await r.json();
-  if(!r.ok){if(r.status===401&&token&&path!=='/api/admin/password')loggedOut('登录已失效，请重新登录');throw new Error(result.error||'请求失败');}
+function showError(error){
+  notice(token?'message':'login-message',error?.message||'请求失败');
+}
+function selectTab(name,{focus=false}={}){
+  if(!tabs.some(t=>t.dataset.tab===name))return;
+  activeTab=name;
+  for(const t of tabs){
+    const selected=t.dataset.tab===name;
+    t.setAttribute('aria-selected',String(selected));t.tabIndex=selected?0:-1;
+    $(t.getAttribute('aria-controls')).hidden=!selected;
+    if(selected&&focus)t.focus();
+  }
+  notice('message');
+  if(name==='connections')renderConnections();
+  if(name==='logs')renderLogs();
+}
+for(const tab of tabs){
+  tab.addEventListener('click',()=>selectTab(tab.dataset.tab));
+  tab.addEventListener('keydown',event=>{
+    const i=tabs.indexOf(tab);let n;
+    if(event.key==='ArrowRight')n=(i+1)%tabs.length;
+    else if(event.key==='ArrowLeft')n=(i+tabs.length-1)%tabs.length;
+    else if(event.key==='Home')n=0;
+    else if(event.key==='End')n=tabs.length-1;
+    else return;
+    event.preventDefault();selectTab(tabs[n].dataset.tab,{focus:true});
+  });
+}
+for(const button of document.querySelectorAll('[data-go]'))button.addEventListener('click',()=>selectTab(button.dataset.go,{focus:true}));
+
+function clearIssued(){
+  $('issued-token').value='';write('mcp-url','');write('issued-message','');
+}
+function clearEditor(){
+  editing=null;$('entry-form').reset();notice('editor-message');
+}
+function loggedOut(message='',ok=false){
+  epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;rowsKey='';logsKey='';limitDirty=false;
+  if($('editor').open)$('editor').close();
+  if($('issued').open)$('issued').close();
+  clearIssued();clearEditor();$('password-form').reset();
+  $('connections').replaceChildren();$('logs').replaceChildren();$('connection-search').value='';$('connection-type').value='';$('connection-status').value='';$('log-search').value='';
+  $('admin-token').value='';$('admin-token').type='password';$('toggle-password').textContent='显示';$('toggle-password').setAttribute('aria-pressed','false');$('toggle-password').setAttribute('aria-label','显示密码');
+  $('dashboard').hidden=true;$('auth').hidden=false;
+  selectTab('overview');notice('login-message',message,ok);
+}
+async function api(path,method='GET',data){
+  const captured=token;
+  let r;
+  try{
+    r=await fetch(path,{method,headers:{...(captured?{Authorization:'Bearer '+captured}:{}),...(data!==undefined?{'Content-Type':'application/json'}:{})},...(data!==undefined?{body:JSON.stringify(data)}:{})});
+  }catch{throw new Error('无法连接网关，请检查服务后重试');}
+  let result;
+  try{result=await r.json();}catch{throw new Error('服务返回异常，请刷新后重试');}
+  if(!r.ok){
+    if(r.status===401&&captured&&captured===token&&path!=='/api/admin/password')loggedOut('登录已失效，请重新登录');
+    throw new Error(result.error||'请求失败');
+  }
   return result;
 }
-function button(text, fn) {
-  const b = document.createElement('button');
-  b.className = 'secondary'; b.textContent = text;
-  b.addEventListener('click', () => Promise.resolve(fn()).catch(showError));
-  return b;
+const ready=c=>['ready','available'].includes(c.status);
+function node(tag,className,text){
+  const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=String(text);return el;
 }
-async function refresh() {
-  const data = await api('/api/overview');
-  connections = data.connections;
-  endpoint=data.publicMcpUrl||null;
-  $('public-endpoint').textContent=endpoint||'未配置 GATEWAY_PUBLIC_MCP_URL（仅本地测试）';
-  $('total').textContent = connections.length;
-  $('ready').textContent = connections.filter(x => ['ready','available'].includes(x.status)).length;
-  $('enabled').textContent = connections.filter(x => x.enabled).length;
-  $('gate-state').textContent='工具执行 '+data.concurrency.active+' / '+data.concurrency.limit+'，排队 '+data.concurrency.queued+'；HTTP Worker '+data.http.workers+'，会话 '+data.http.sessions;
-  if(document.activeElement!==$('limit'))$('limit').value=data.concurrency.limit;
-  $('rss').textContent = Math.round(data.processRssBytes / 1048576) + ' MiB';
-  $('connections').replaceChildren();
-  for (const c of connections) {
-    const row = document.createElement('tr');
-    for (const value of [c.name, c.type==='http'?'HTTP MCP':'Tunnel · '+c.tunnelId, ({ready:'就绪',available:'可接入',starting:'连接中',retrying:'重连中',disabled:'已停用',stopping:'停止中',blocked:'已阻塞'})[c.status] || c.status]) {
-      const td = document.createElement('td'); td.textContent = value; row.append(td);
-    }
-    row.lastChild.className = ['ready','available'].includes(c.status) ? 'good' : c.enabled ? 'bad' : 'muted';
-    const actions = document.createElement('td');
-    actions.append(button('编辑', () => edit(c)), button(c.enabled ? '停用' : '启用', async () => {
-      if (c.enabled && !window.confirm('仅停止此接入，保留工作区。确认？')) return;
-      await api('/api/connections/' + c.id, 'PATCH', { enabled: !c.enabled }); await refresh();
+function button(text,fn,{danger=false}={}){
+  const b=node('button','secondary compact'+(danger?' danger':''),text);b.type='button';
+  b.addEventListener('click',async()=>{
+    if(b.disabled)return;
+    b.disabled=true;
+    try{notice('message');await fn();}catch(error){showError(error);}finally{b.disabled=false;}
+  });return b;
+}
+function cell(row,label,content){
+  const td=node('td');td.dataset.label=label;
+  td.append(content);row.append(td);
+}
+function renderConnections(){
+  const query=$('connection-search').value.trim().toLowerCase(),type=$('connection-type').value,status=$('connection-status').value;
+  const filtered=connections.filter(c=>(!query||(c.name+' '+(c.tunnelId||'')).toLowerCase().includes(query))&&(!type||c.type===type)&&(!status||(status==='enabled'?c.enabled:status==='disabled'?!c.enabled:c.enabled&&!ready(c))));
+  const key=JSON.stringify([filtered,query,type,status,connections.length]);
+  if(key===rowsKey)return;rowsKey=key;
+  const fragment=document.createDocumentFragment();
+  for(const c of filtered){
+    const row=node('tr');row.dataset.connectionId=c.id;
+    cell(row,'名称',node('div','conn-name',c.name));
+    const detail=node('div');
+    detail.append(node('div','type-tag',c.type==='http'?'HTTP MCP':'Tunnel'));
+    if(c.type==='tunnel')detail.append(node('div','conn-detail',c.tunnelId||'—'));
+    cell(row,'类型',detail);
+    cell(row,'状态',node('span','pill '+(ready(c)?'good':c.enabled?'bad':'muted'),labels[c.status]||c.status));
+    const actions=node('div','row-actions');
+    actions.append(button('编辑',()=>edit(c)),button(c.enabled?'停用':'启用',async()=>{
+      if(c.enabled&&!window.confirm('仅停止此接入，保留工作区。确认？'))return;
+      const current=epoch;await api('/api/connections/'+c.id,'PATCH',{enabled:!c.enabled});
+      if(current!==epoch)return;
+      notice('message',c.enabled?'接入已停用':'接入已启用',true);await refresh();
+    },{danger:c.enabled}));
+    if(c.type==='http')actions.append(button('重签访问令牌',async()=>{
+      if(!window.confirm('旧令牌及其会话将失效，确认？'))return;
+      const current=epoch,result=await api('/api/connections/'+c.id+'/rotate-access','POST');
+      if(current!==epoch)return;showIssued(result.accessToken);await refresh();
     }));
-    if(c.type==='http')actions.append(button('重签访问令牌',async()=>{if(!window.confirm('旧令牌及其会话将失效，确认？'))return;const result=await api('/api/connections/'+c.id+'/rotate-access','POST');showIssued(result.accessToken);await refresh();}));
-    row.append(actions); $('connections').append(row);
+    cell(row,'操作',actions);fragment.append(row);
   }
-  $('logs').textContent = data.logs.map(l => l.time + '  ' + (connections.find(c => c.id === l.id)?.name || l.id) + '  ' + l.message).join('\n');
+  $('connections').replaceChildren(fragment);
+  $('connections-table').hidden=filtered.length===0;
+  $('connections-empty').hidden=filtered.length!==0;
+  write('connections-empty-text',connections.length?'没有符合当前筛选条件的接入。':'点击新增接入，创建第一条授权。');
+  write('connection-count','显示 '+filtered.length+' / '+connections.length+' 条接入');
 }
-function showIssued(value){
-  $('mcp-url').textContent=endpoint||location.origin+'/mcp';
-  $('issued-token').value=value;$('issued').hidden=false;
+function renderLogs(){
+  const query=$('log-search').value.trim().toLowerCase(),names=new Map(connections.map(c=>[c.id,c.name]));
+  const records=events.map(e=>({time:e.time,name:names.get(e.id)||(e.id==='admin'?'管理员':e.id),event:eventLabels[e.message]||e.message}))
+    .filter(e=>!query||(e.time+' '+e.name+' '+e.event).toLowerCase().includes(query));
+  const key=JSON.stringify([records,events.length,query]);if(key===logsKey)return;logsKey=key;
+  const fragment=document.createDocumentFragment();
+  if(!records.length){
+    const empty=node('div','empty');empty.append(node('h3','','暂无事件'),node('p','',query?'没有匹配的事件记录。':'连接或配置变化会显示在这里。'));fragment.append(empty);
+  }
+  for(const e of records){
+    const time=new Date(e.time),row=node('div','log-entry');
+    row.append(node('div','log-time',Number.isNaN(time.getTime())?e.time:time.toLocaleString('zh-CN',{hour12:false})),node('div','log-name',e.name),node('div','log-event',e.event));
+    fragment.append(row);
+  }
+  $('logs').replaceChildren(fragment);write('log-count','显示 '+records.length+' / '+events.length+' 条事件');
 }
-$('hide-issued').addEventListener('click',()=>{$('issued-token').value='';$('issued').hidden=true;});
+function updateMetrics(data){
+  const {concurrency:c,http:h}=data;
+  write('total',fmt(connections.length));write('ready',fmt(connections.filter(ready).length));
+  write('enabled',fmt(connections.filter(x=>x.enabled).length));write('disabled-summary',connections.filter(x=>!x.enabled).length+' 条接入已停用');
+  write('rss',Math.round(data.processRssBytes/1048576)+' MiB');
+  write('http-count',fmt(connections.filter(x=>x.type==='http').length));write('tunnel-count',fmt(connections.filter(x=>x.type==='tunnel').length));
+  const endpointText=endpoint||'未配置对外 HTTPS 地址（仅本地测试）';
+  for(const id of ['public-endpoint','overview-endpoint']){write(id,endpointText);$(id).classList.toggle('configured',!!endpoint);}
+  write('overview-active',c.active+' / '+c.limit);write('overview-queued',fmt(c.queued));write('overview-workers',fmt(h.workers));write('overview-sessions',fmt(h.sessions));
+  const ratio=c.limit>0?Math.min(100,Math.round(c.active/c.limit*100)):0;
+  $('progress-fill').style.width=ratio+'%';$('progress-track').setAttribute('aria-valuenow',String(ratio));
+  write('resource-active',fmt(c.active));write('resource-limit',fmt(c.limit));write('resource-queued',fmt(c.queued));write('resource-http',h.workers+' / '+h.sessions);
+  write('gate-state','工具执行 '+c.active+' / '+c.limit+'，排队 '+c.queued+'；HTTP Worker '+h.workers+'，会话 '+h.sessions);
+  if(!limitDirty&&document.activeElement!==$('limit'))$('limit').value=c.limit;
+  write('updated','更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
+}
+async function refresh(){
+  const current=epoch,serial=++refreshSerial;
+  const data=await api('/api/overview');
+  if(current!==epoch||serial!==refreshSerial||!token)return;
+  connections=data.connections;events=data.logs;endpoint=data.publicMcpUrl||null;
+  updateMetrics(data);
+  if(activeTab==='connections')renderConnections();
+  if(activeTab==='logs')renderLogs();
+}
+for(const id of ['connection-search','connection-type','connection-status'])$(id).addEventListener(id==='connection-search'?'input':'change',renderConnections);
+$('log-search').addEventListener('input',renderLogs);
+$('refresh').addEventListener('click',()=>refresh().catch(showError));
+$('refresh-logs').addEventListener('click',()=>refresh().catch(showError));
+
+$('toggle-password').addEventListener('click',()=>{
+  const visible=$('admin-token').type==='password';$('admin-token').type=visible?'text':'password';
+  write('toggle-password',visible?'隐藏':'显示');$('toggle-password').setAttribute('aria-pressed',String(visible));$('toggle-password').setAttribute('aria-label',visible?'隐藏密码':'显示密码');
+});
+$('login-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(loginBusy)return;loginBusy=true;$('login').disabled=true;write('login','登录中…');notice('login-message');
+  try{
+    const password=$('admin-token').value;$('admin-token').value='';
+    const result=await api('/api/admin/login','POST',{username:$('admin-user').value,password});
+    token=result.sessionToken;epoch++;selectTab('overview');await refresh();
+    if(!token)throw new Error('登录已失效，请重新登录');
+    $('auth').hidden=true;$('dashboard').hidden=false;notice('login-message');$('tab-overview').focus();
+  }catch(error){loggedOut(error.message);}
+  finally{loginBusy=false;$('login').disabled=false;write('login','登录');}
+});
+$('logout').addEventListener('click',async()=>{
+  try{await api('/api/admin/logout','POST');}catch{}finally{loggedOut();}
+});
+$('limit').addEventListener('input',()=>{limitDirty=true;});
 $('limit-form').addEventListener('submit',async event=>{
-  event.preventDefault();try{await api('/api/settings','PATCH',{limit:Number($('limit').value)});await refresh();}catch(e){showError(e);}
+  event.preventDefault();if(limitBusy)return;limitBusy=true;const submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;
+  try{
+    await api('/api/settings','PATCH',{limit:Number($('limit').value)});limitDirty=false;notice('message','资源设置已保存',true);await refresh();
+  }catch(error){showError(error);}finally{limitBusy=false;submit.disabled=false;}
+});
+$('password-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(passwordBusy)return;
+  const currentPassword=$('current-password').value,newPassword=$('new-password').value;
+  if(newPassword!==$('confirm-password').value){showError(new Error('两次输入的新密码不一致'));return;}
+  passwordBusy=true;const submit=event.currentTarget.querySelector('button[type=submit]');submit.disabled=true;$('password-form').reset();
+  try{await api('/api/admin/password','POST',{currentPassword,newPassword});loggedOut('密码已更新，请重新登录',true);}
+  catch(error){showError(error);}finally{passwordBusy=false;submit.disabled=false;}
 });
 function updateType(){
   const tunnel=$('type').value==='tunnel';
-  for(const node of document.querySelectorAll('[data-tunnel]'))node.hidden=!tunnel;
-  $('tunnel-id').required=tunnel&&!editing;
-  $('runtime').required=tunnel&&!editing;
+  for(const el of document.querySelectorAll('[data-tunnel]'))el.hidden=!tunnel;
+  $('tunnel-id').required=tunnel&&!editing;$('runtime').required=tunnel&&!editing;
 }
 $('type').addEventListener('change',updateType);
-function edit(c) {
-  editing = c || null;
-  $('entry-form').reset();
-  $('form-title').textContent = c ? '编辑接入' : '新增接入';
+function edit(c){
+  if(savingEntry)return;clearEditor();editing=c||null;
+  write('form-title',c?'编辑接入':'新增接入');
   $('type').value=c?.type||'http';$('type').disabled=!!c;
-  $('name').value = c?.name || '';
-  $('tunnel-id').value = c?.tunnelId || '';
-  $('tunnel-id').disabled = !!c; $('cnb').disabled = !!c;
-  $('cnb').required = !c; $('runtime').required = !c;
-  $('entry-enabled').checked = c?.enabled ?? true;
-  $('proxy-change').checked = !c; $('proxy-change').disabled = !c;
-  updateType();
-  $('editor').hidden = false;
+  $('name').value=c?.name||'';$('tunnel-id').value=c?.tunnelId||'';
+  $('tunnel-id').disabled=!!c;$('cnb').disabled=!!c;$('cnb').required=!c;
+  $('cnb').placeholder=c?'已配置（不可在此更换）':'请输入 CNB Token';
+  $('entry-enabled').checked=c?.enabled??true;$('proxy-change').checked=!c;$('proxy-change').disabled=!c;
+  updateType();$('editor').showModal();$('name').focus();
 }
-$('login').addEventListener('click', async () => {
-  try {
-    const password=$('admin-token').value; $('admin-token').value='';
-    const result=await api('/api/admin/login','POST',{username:$('admin-user').value,password});
-    token=result.sessionToken;
-    await refresh(); $('auth').hidden = true; $('dashboard').hidden = false; $('logout').hidden = false; $('message').textContent = '';
-  } catch (e) { loggedOut(e.message); }
+$('new').addEventListener('click',()=>edit(null));
+function closeEditor(){if(!savingEntry&&$('editor').open)$('editor').close();}
+$('cancel').addEventListener('click',closeEditor);$('close-editor').addEventListener('click',closeEditor);
+$('editor').addEventListener('cancel',event=>{if(savingEntry)event.preventDefault();});
+$('editor').addEventListener('close',()=>{if(!$('editor').open)clearEditor();});
+function showIssued(value){
+  clearIssued();write('mcp-url',endpoint||location.origin+'/mcp');$('issued-token').value=value;
+  if(!$('issued').open)$('issued').showModal();
+}
+$('issued').addEventListener('cancel',event=>event.preventDefault());
+$('issued').addEventListener('close',()=>{if(!$('issued').open)clearIssued();});
+$('hide-issued').addEventListener('click',()=>{clearIssued();$('issued').close();});
+$('copy-issued').addEventListener('click',async()=>{
+  if(!$('issued-token').value)return;
+  try{await navigator.clipboard.writeText($('issued-token').value);write('issued-message','已复制访问密钥');}
+  catch{$('issued-token').focus();$('issued-token').select();write('issued-message','已选中密钥，请使用系统复制快捷键');}
 });
-$('admin-token').addEventListener('keydown',e=>{if(e.key==='Enter')$('login').click();});
-$('logout').addEventListener('click', async () => { try{await api('/api/admin/logout','POST');}catch{}finally{loggedOut();} });
-$('password-form').addEventListener('submit',async event=>{
-  event.preventDefault();
-  const currentPassword=$('current-password').value,newPassword=$('new-password').value;
-  if(newPassword!==$('confirm-password').value){showError(new Error('两次输入的新密码不一致'));return;}
-  $('password-form').reset();
-  try{await api('/api/admin/password','POST',{currentPassword,newPassword});loggedOut('密码已更新，请重新登录');}
-  catch(e){showError(e);}
-});
-$('new').addEventListener('click', () => edit(null));
-$('cancel').addEventListener('click', () => { $('entry-form').reset(); $('editor').hidden = true; });
-$('refresh').addEventListener('click', () => refresh().catch(showError));
-$('entry-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const data = { name: $('name').value, enabled: $('entry-enabled').checked };
+$('entry-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(savingEntry)return;savingEntry=true;
+  $('save-entry').disabled=true;$('cancel').disabled=true;$('close-editor').disabled=true;notice('editor-message');
+  const current=epoch,wasEditing=editing;
+  const data={name:$('name').value,enabled:$('entry-enabled').checked};
   if(!editing)Object.assign(data,{type:$('type').value,cnbToken:$('cnb').value});
   if($('type').value==='tunnel'){
     if(!editing)data.tunnelId=$('tunnel-id').value;
     if(!editing||$('runtime').value)data.runtimeKey=$('runtime').value;
     if(!editing||$('proxy-change').checked)data.proxy=$('proxy').value;
   }
-  try {
-    const result=await api(editing ? '/api/connections/' + editing.id : '/api/connections', editing ? 'PATCH' : 'POST', data);
+  try{
+    const result=await api(wasEditing?'/api/connections/'+wasEditing.id:'/api/connections',wasEditing?'PATCH':'POST',data);
+    if(current!==epoch)return;
+    $('editor').close();clearEditor();
     if(result.accessToken)showIssued(result.accessToken);
-    $('entry-form').reset(); $('editor').hidden = true; $('message').textContent = ''; await refresh();
-  } catch (e) { showError(e); }
+    notice('message',wasEditing?'接入已更新':'接入已创建',true);await refresh();
+  }catch(error){if(current===epoch)notice($('editor').open?'editor-message':'message',error.message);}
+  finally{savingEntry=false;$('save-entry').disabled=false;$('cancel').disabled=false;$('close-editor').disabled=false;}
 });
-setInterval(() => { if (token && $('dashboard').hidden === false) refresh().catch(showError); }, 10000);
+setInterval(async()=>{
+  if(!token||$('dashboard').hidden||refreshing)return;
+  refreshing=true;
+  try{await refresh();}catch(error){showError(error);}finally{refreshing=false;}
+},10000);
