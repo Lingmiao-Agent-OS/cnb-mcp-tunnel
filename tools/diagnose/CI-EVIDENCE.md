@@ -2,8 +2,8 @@
 
 - 仓库：ripotala2024/cnb-mcp-tunnel
 - 主干 SHA：`758d4a9c9c137e2362bf4d3eb1d1576da3d4a867`
-- 工作流：[Build and publish GHCR image #48180225703](https://github.com/ripotala2024/cnb-mcp-tunnel/actions/runs/48180225703)
-- [AMD64 job](https://github.com/ripotala2024/cnb-mcp-tunnel/actions/runs/48180225703/job/147880882308)；[ARM64 job](https://github.com/ripotala2024/cnb-mcp-tunnel/actions/runs/48180225703/job/147880882797)；[manifest job](https://github.com/ripotala2024/cnb-mcp-tunnel/actions/runs/48180225703/job/147881291494)
+- 工作流：[Build and publish GHCR image #48180225703](https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/actions/runs/48180225703)
+- [AMD64 job](https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/actions/runs/48180225703/job/147880882308)；[ARM64 job](https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/actions/runs/48180225703/job/147880882797)；[manifest job](https://github.com/Lingmiao-Agent-OS/cnb-mcp-tunnel/actions/runs/48180225703/job/147881291494)
 
 ## 日志观察值
 

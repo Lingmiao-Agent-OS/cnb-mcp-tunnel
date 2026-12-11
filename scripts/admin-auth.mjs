@@ -102,7 +102,7 @@ export async function createAdminAuth({root,bootstrapPassword,atomicWrite,now=Da
  * and never send the key to public MCP routes. Do not issue a reusable SSO bearer.
  */
 export function createProxyAdminAuth({key,origin}={}){
-  if(!key&&!origin)return Object.assign(()=>false,{trustedNavigation:()=>false});
+  if(!key&&!origin)return Object.assign(()=>false,{trustedIdentity:()=>false,trustedNavigation:()=>false});
   if(!/^[a-f0-9]{64}$/i.test(key||''))throw new Error('GATEWAY_SSO_PROXY_KEY must be 64 hex characters');
   let u;
   try{u=new URL(origin);}catch{throw new Error('GATEWAY_SSO_ORIGIN must be an HTTPS origin');}
@@ -126,5 +126,5 @@ export function createProxyAdminAuth({key,origin}={}){
   };
   // Navigation to the HTML shell is not a write and has no custom browser header.
   // Never use this helper to authorize API requests.
-  return Object.assign(authorize,{trustedNavigation:req=>req.method==='GET'&&trustedIdentity(req)});
+  return Object.assign(authorize,{trustedIdentity,trustedNavigation:req=>req.method==='GET'&&trustedIdentity(req)});
 }

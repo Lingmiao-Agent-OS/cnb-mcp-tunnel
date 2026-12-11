@@ -23,8 +23,8 @@ MCP bearer credentials.
   proxy session; this is not immediate global logout. Keep proxy cookie TTL
   short, disable users centrally and revoke sessions where needed. Octop
   retains its own session semantics.
-- Public MCP endpoint: only exact /mcp, strip all Agent-OS identity headers,
-  forward Authorization unchanged. Never route this through OAuth2 Proxy.
+- Public MCP endpoint: exact / and /mcp plus the existing OAuth/discovery paths, strip all Agent-OS identity headers,
+  forward Authorization unchanged. Never route these through the administrator OAuth2 Proxy.
 - Before enabling production, run offline test-admin-auth.mjs and isolated
   browser tests: allowed user, denied ordinary user, wrong key, spoofed
   headers, CSRF, expired/revoked session, direct MCP, recovery password and
@@ -35,3 +35,7 @@ No production deployment changes in this candidate.
 ## Embedded management (opt-in)
 
 Set `GATEWAY_ADMIN_FRAME_ORIGIN` to the exact trusted HTTPS console origin only after the console integration is validated. The admin HTML emits this origin in `frame-ancestors` only for a role-verified private proxy navigation (key + subject); standalone recovery, disabled SSO, wrong key and admin JS remain `frame-ancestors 'none'`. The other CSP directives and API CSRF/Origin/bearer checks are unchanged. Do not strip the upstream CSP or add permissive CORS. The console host must not itself be frameable. Keep separate origins and host-only cookies. Do not iframe the IdP login; the console's same-origin service bootstrap establishes a session in a top-level auth window and verifies it before opening `/admin`. On expired embedded SSO, return to `/_agent-os/embed`; the reverse proxy must serve that safe bootstrap route. `/mcp` is unaffected. Verify real browser framing and session renewal before production.
+
+## Integration with V2.2 and session management
+
+The candidate is reconciled with main d39832a6cf6375a3ee0488357358c1a21eb74a35. Root MCP, /mcp, OAuth/discovery and the self-contained /admin UI with exact inline script hash are preserved. Only the frame-ancestors directive changes for trusted SSO navigation; the recovery page and static JS deny framing. The SSO HTML uses strict-origin for browser write Origin compatibility. Reclaim previews remain one-time and expire after 120 seconds; local previews bind to local administrator session and SSO previews bind to the trusted administrator subject, in a disjoint hash namespace. Never forward the proxy key/subject on public MCP/OAuth routes. The admin hostname must route only the UI and /api, not the public OAuth/data plane. A test pass is not production deployment or real IdP/browser validation.

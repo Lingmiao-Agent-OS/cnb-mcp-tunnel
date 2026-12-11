@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createGateway } from './gateway.mjs';
 import { createAdminAuth } from './admin-auth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
@@ -22,12 +23,27 @@ try{
   assert.equal((await api('/api/overview','GET',undefined,old)).status,401,'legacy raw token is no longer an admin bearer');
   assert.equal((await login(old,'other')).status,401);
   assert.equal((await login('wrong-password-123456')).status,401);
-  assert.equal((await api('/admin')).status,200);
+  for(const route of ['/admin','/admin/']){
+    const page=await api(route);assert.equal(page.status,200);
+    const markup=await page.text(),csp=page.headers.get('content-security-policy');
+    const embedded=markup.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert(embedded&&embedded.includes('adminReady'));
+    assert(!/<script\b[^>]*\bsrc=/i.test(markup));
+    const hash=createHash('sha256').update(embedded,'utf8').digest('base64');
+    assert(csp.includes("script-src 'sha256-"+hash+"'"));
+    assert(csp.includes("form-action 'none'")&&!/script-src[^;]*unsafe-inline/.test(csp));
+    assert.equal(page.headers.get('cache-control'),'no-store');
+  }
+  assert.equal((await api('/')).status,401);
+  for(const route of ['/admin.js','/admin/admin.js']){
+    const script=await api(route);assert.equal(script.status,200);assert.match(script.headers.get('content-type'),/javascript/);
+  }
+  console.log('PASS: admin HTML embeds exact CSP-hashed JavaScript, root remains MCP, legacy script routes work');
   const first=await login(old);assert.equal(first.status,200);const a=(await first.json()).sessionToken;
   const b=(await(await login(old)).json()).sessionToken;assert.notEqual(a,b);
   assert.match(a,/^adm_/);
   const overview=await(await api('/api/overview','GET',undefined,a)).json();
-  assert.equal(overview.publicMcpUrl,'https://mcp.example.test/mcp');
+  assert.equal(overview.publicMcpUrl,'https://mcp.example.test');
   const added=await api('/api/connections','POST',{type:'http',name:'fixture',enabled:true,cnbToken:'fixture-cnb'},a);
   assert.equal(added.status,201);const entry=await added.json();
   assert.equal((await api('/api/overview','GET',undefined,entry.accessToken)).status,401);
@@ -69,6 +85,14 @@ try{
   assert.ok(csp(await callSso('/admin','GET',{'X-Agent-OS-CSRF':''})).includes('frame-ancestors '+adminFrameOrigin+';'));
   assert.match(csp(await callSso('/admin','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})),/frame-ancestors 'none';/);
   assert.match(csp(await callSso('/admin.js')),/frame-ancestors 'none';/);
+  for(const path of ['/admin','/admin/']){
+    const page=await callSso(path,'GET',{'X-Agent-OS-CSRF':''});
+    const embedded=(await page.text()).match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert(embedded);
+    assert(csp(page).includes("script-src 'sha256-"+createHash('sha256').update(embedded,'utf8').digest('base64')+"'"));
+    assert.equal(page.headers.get('referrer-policy'),'strict-origin');
+  }
+  assert.equal((await callSso('/api/admin/login','POST',{Origin:ssoOrigin},{username:'admin',password:next})).status,403);
   assert.equal((await api('/api/admin/session')).status,401);
   assert.equal((await callSso('/api/admin/session','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})).status,401);
   assert.equal((await callSso('/api/overview','GET',{'X-Agent-OS-Admin-User':''})).status,401);
@@ -85,6 +109,25 @@ try{
   assert.equal((await callSso('/mcp','POST',{},mcpInit)).status,401,'Valid admin proxy headers are not MCP credentials');
   assert.equal((await login(next)).status,200);
   assert.equal((await api('/api/overview','GET',undefined,'sso')).status,401);
+  assert.equal((await callSso('/','POST',{},mcpInit)).status,401,'root MCP never trusts admin headers');
+  assert.equal((await callSso('/api/settings/sessions','PATCH',{Origin:ssoOrigin},{perAccount:256,global:2048})).status,200);
+  assert.equal((await callSso('/api/sessions')).status,200);
+  // Establish a synthetic HTTP session; a frozen preview must not be usable by
+  // another SSO administrator, a local administrator, or without CSRF.
+  const init=await fetch(origin+'/',{method:'POST',headers:{Authorization:'Bearer '+entry.accessToken,Accept:'application/json, text/event-stream','Content-Type':'application/json'},body:JSON.stringify({...mcpInit,params:{...mcpInit.params,capabilities:{},clientInfo:{name:'fixture',version:'1'}}})});
+  assert.equal(init.status,200);const sessionId=init.headers.get('mcp-session-id');assert(sessionId);await init.json();
+  const notified=await fetch(origin+'/',{method:'POST',headers:{Authorization:'Bearer '+entry.accessToken,Accept:'application/json, text/event-stream','Content-Type':'application/json','Mcp-Session-Id':sessionId,'Mcp-Protocol-Version':'2025-03-26'},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
+  assert.equal(notified.status,202);
+  const preview=await callSso('/api/sessions/reclaim/preview','POST',{Origin:ssoOrigin},{scope:'all'});
+  assert.equal(preview.status,200);const {previewId}=await preview.json();assert(previewId);
+  const other=await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin,'X-Agent-OS-Admin-User':'different-admin'},{previewId});
+  assert.equal(other.status,409);
+  const local=(await(await login(next)).json()).sessionToken;
+  assert.equal((await api('/api/sessions/reclaim','POST',{previewId},local)).status,409);
+  assert.equal((await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin,'X-Agent-OS-CSRF':''},{previewId})).status,401);
+  const reclaimed=await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin},{previewId});
+  assert.equal(reclaimed.status,200);assert.equal((await reclaimed.json()).reclaimed,1);
+  assert.equal((await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin},{previewId})).status,409);
   await gateway.close();gateway=undefined;
   await start({});
   assert.equal((await callSso('/api/admin/session')).status,401,'SSO disabled by default');

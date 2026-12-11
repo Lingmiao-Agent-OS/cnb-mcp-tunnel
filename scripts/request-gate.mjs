@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 // A lease is an open Unix socket. A worker crash releases its lease; no
 // command, credentials, or tool arguments ever cross this socket.
-export async function createGate({ limit = 8, maxQueued = 64 } = {}) {
+export async function createGate({ limit = 32, maxQueued = 128 } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 128) throw new Error('Invalid global concurrency limit');
   const dir = await fs.mkdtemp(join(tmpdir(), 'cnb-gate-'));
   const path = join(dir, 'gate.sock');

@@ -36,7 +36,8 @@ async function waitFor(predicate) {
 try {
   await start();
   assert.equal((await call('/api/overview', 'GET', undefined, false)).status, 401);
-  assert.equal((await call('/')).status, 200);
+  assert.equal((await call('/')).status, 401);
+  assert.equal((await call('/admin')).status, 200);
   const a = await call('/api/connections', 'POST', entry('alpha')); assert.equal(a.status, 201); const { id: alpha } = await a.json();
   const b = await call('/api/connections', 'POST', entry('beta')); assert.equal(b.status, 201);
   assert.equal((await call('/api/connections', 'POST', entry('alpha'))).status, 400);

@@ -17,8 +17,8 @@ RUN npm install -g --omit=dev "@cnbcool/cnb-cli@${CNB_CLI_VERSION}" \
  && cnb mcp --help
 COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 scripts/cnb-mcp.sh /usr/local/bin/cnb-mcp.sh
-COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs scripts/request-gate.mjs scripts/http-mcp.mjs /usr/local/bin/
-COPY scripts/admin-auth.mjs scripts/public-mcp-url.mjs scripts/gateway.mjs scripts/gateway-main.mjs scripts/gateway-admin.html scripts/gateway-admin.js /usr/local/bin/
+COPY scripts/cnb-mcp-main.mjs scripts/cnb-mcp-proxy.mjs scripts/native-git.mjs scripts/request-gate.mjs scripts/http-session-store.mjs scripts/http-mcp.mjs /usr/local/bin/
+COPY scripts/admin-auth.mjs scripts/chatgpt-oauth.mjs scripts/public-mcp-url.mjs scripts/resource-limits.mjs scripts/gateway.mjs scripts/gateway-main.mjs scripts/gateway-admin.html scripts/gateway-admin.js /usr/local/bin/
 RUN install -d -m 0700 -o node -g node /git-workspaces /gateway-data
 ENV CNB_GIT_WORKSPACE_ROOT=/git-workspaces \
     CNB_GIT_WORKSPACE_QUOTA_MIB=2048 \
@@ -36,8 +36,13 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["run"]
 
 FROM runtime AS offline-test
-COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs scripts/test-gateway-real-cli.mjs scripts/test-admin-auth.mjs scripts/test-admin-helper.mjs /usr/local/bin/
-ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs && node /usr/local/bin/test-gateway-real-cli.mjs && node /usr/local/bin/test-admin-auth.mjs"]
+COPY scripts/test-native-git.mjs scripts/test-workspace-lifecycle.mjs scripts/test-gateway.mjs scripts/test-gateway-http.mjs scripts/test-gateway-real-cli.mjs scripts/test-admin-auth.mjs scripts/test-admin-helper.mjs scripts/test-gateway-settings.mjs scripts/test-admin-ui-contract.mjs scripts/test-chatgpt-oauth.mjs scripts/test-http-session-capacity.mjs scripts/test-session-management.mjs /usr/local/bin/
+ENTRYPOINT ["sh", "-c", "node /usr/local/bin/test-workspace-lifecycle.mjs && node /usr/local/bin/test-native-git.mjs && node /usr/local/bin/test-gateway.mjs && node /usr/local/bin/test-gateway-http.mjs && node /usr/local/bin/test-gateway-real-cli.mjs && node /usr/local/bin/test-admin-auth.mjs && node /usr/local/bin/test-gateway-settings.mjs && node /usr/local/bin/test-admin-ui-contract.mjs && node /usr/local/bin/test-chatgpt-oauth.mjs && node /usr/local/bin/test-http-session-capacity.mjs && node /usr/local/bin/test-session-management.mjs"]
 CMD []
 
 FROM runtime AS production
+# This official image targets the Agent-OS deployment; older Compose files
+# need no new environment setting. Other installations can override or clear
+# this trusted origin at runtime, or build with an empty/different build arg.
+ARG GATEWAY_IMAGE_PUBLIC_MCP_URL=https://cnb-mcp.agent-os.lingmiaoai.com
+ENV GATEWAY_DEFAULT_PUBLIC_MCP_URL=$GATEWAY_IMAGE_PUBLIC_MCP_URL

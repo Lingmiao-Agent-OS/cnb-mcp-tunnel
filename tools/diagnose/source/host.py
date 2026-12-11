@@ -12,7 +12,8 @@ BASE_DIGESTS = {
     'sha256:8ad40284bfd08aef87d1d5c0c89a8de7f922ad40cb7eb75779ebdca7ab01a8af':'amd64',
     'sha256:798ca8888fb93f13650aa5ee81a983f67bebfb76c6aa2972483ec1cba12e54e3':'arm64',
 }
-IMAGE_REPOSITORY = 'ghcr.io/ripotala2024/cnb-mcp-tunnel'
+IMAGE_REPOSITORY = 'ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel'
+IMAGE_REPOSITORIES = (IMAGE_REPOSITORY, 'ghcr.io/ripotala2024/cnb-mcp-tunnel')
 CI_RUN = 48180225703
 # POD_PROBE is embedded below when packaged.
 POD_PROBE = None
@@ -80,7 +81,7 @@ def quantity(v):
 def image_kind(img, iid):
     img=img if isinstance(img,str) else ''; iid=iid if isinstance(iid,str) else ''
     tag=re.search(r':sha-([0-9a-f]{40})$',img)
-    repo_ok=img.startswith(IMAGE_REPOSITORY+':') or img.startswith(IMAGE_REPOSITORY+'@') or img==IMAGE_REPOSITORY
+    repo_ok = any(img == repo or img.startswith((repo + ':', repo + '@')) for repo in IMAGE_REPOSITORIES)
     ref_digest=re.search(r'@(sha256:[a-f0-9]{64})$',img)
     runtime_digest=re.search(r'(sha256:[a-f0-9]{64})$',iid)
     ref_match=BASE_DIGESTS.get(ref_digest[1]) if ref_digest and repo_ok else None

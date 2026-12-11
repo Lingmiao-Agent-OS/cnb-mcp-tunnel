@@ -26,7 +26,12 @@ jobs:
       - run: node scripts/test-workspace-lifecycle.mjs
       - run: node scripts/test-gateway.mjs
       - run: node scripts/test-gateway-http.mjs
+      - run: node scripts/test-http-session-capacity.mjs
+      - run: node scripts/test-session-management.mjs
       - run: node scripts/test-admin-auth.mjs
+      - run: node scripts/test-gateway-settings.mjs
+      - run: node scripts/test-admin-ui-contract.mjs
+      - run: node scripts/test-chatgpt-oauth.mjs
       - run: python3 tools/test-export-private-plugin.py
   offline-image:
     runs-on: ubuntu-24.04
@@ -41,6 +46,7 @@ jobs:
         run: |
           docker build --target production -t cnb-mcp-tunnel:ci .
           python3 scripts/smoke-mcp.py cnb-mcp-tunnel:ci 256
+          bash scripts/test-image-oauth-default.sh cnb-mcp-tunnel:ci
       - name: Verify Compose latest update and persistent volume
         run: bash scripts/test-compose-gateway.sh cnb-mcp-tunnel:ci
   gateway-browser:
@@ -57,6 +63,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Browser acceptance with synthetic data
         run: node scripts/test-gateway-browser.mjs
+      - name: OAuth real browser authorization over HTTPS
+        run: node scripts/test-oauth-browser.mjs
       - name: Upload acceptance screenshots
         if: always()
         uses: actions/upload-artifact@v4

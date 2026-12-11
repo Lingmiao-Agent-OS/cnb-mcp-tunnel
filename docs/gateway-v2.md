@@ -9,7 +9,7 @@ This milestone adds a single-Pod supervisor for independent STDIO tunnels and a 
 - AES-256-GCM encrypted configuration on PVC, separate master key and admin bearer token in a Kubernetes Secret. Config is not returned by the API. The UI uses textContent and a restrictive CSP; the admin bearer token is in browser memory, not URL or storage. No public Ingress; use port-forward or an independently secured TLS admin endpoint.
 - Persistent native Git metadata and stable workspace IDs per connection; clean shutdown no longer deletes persistent roots. Legacy run/doctor and ephemeral native Git semantics remain default.
 - Automatic process exit retry and loopback readiness checks; fixed health ports assigned per active slot. Logs are bounded in-memory lifecycle events, not raw subprocess output.
-- Existing per-Tunnel concurrency limit 1, per-account soft workspace disk budget 2 GiB by default; CPU, memory, and disk remain Kubernetes controls. Global FIFO admission for tools/call across HTTP and Tunnel, default 8, online adjustable (1–128); existing per-account serialization remains. Lowering the limit does not interrupt already admitted calls.
+- Existing per-Tunnel concurrency limit 1, per-account soft workspace disk budget 2 GiB by default; CPU, memory, and disk remain Kubernetes controls. Global FIFO admission for tools/call across HTTP and Tunnel, default 32, online adjustable (1–128); existing per-account serialization remains. Lowering the limit does not interrupt already admitted calls.
 
 ## HTTP direct access (internal trial)
 
@@ -23,7 +23,7 @@ Use a trusted client that accepts an Authorization: Bearer header and Streamable
 
 The current compatibility bridge supports JSON-only Streamable HTTP revisions 2025-03-26/2025-06-18/2025-11-25, virtual sessions, initialize/initialized, ping, tools/list, tools/call and session deletion. GET SSE is intentionally 405; no server push, resumability, batch, elicitation, sampling or progress/cancellation support. Newer 2026 protocol revisions require separate implementation and compatibility testing. HTTP worker initialization negotiates separately with the existing STDIO proxy; one worker per HTTP identity, multiple client sessions, idle workers retired after ten minutes. A failed or timed-out tool call is not replayed; inspect the workspace before retrying.
 
-The global FIFO lease socket carries no tool arguments or tokens. It limits admitted tools/call across gateway-managed proxies; it is not a hard CPU/memory or Git subprocess quota. Queue cap 64 and wait deadline 60s. HTTP workers capped at 32, per-account sessions 32, global sessions 256, per-account pending requests 16; these are safety limits rather than CNB authorization. User-configurable resource limit persists in concurrency.json. The dashboard distinguishes process RSS from total Pod memory.
+The global FIFO lease socket carries no tool arguments or tokens. It limits admitted tools/call across gateway-managed proxies; it is not a hard CPU/memory or Git subprocess quota. Queue cap 128 and wait deadline 60s. HTTP workers default to 64 (GATEWAY_MAX_HTTP_WORKERS, 1–128), per-account sessions 32, global sessions 256, per-account pending requests 16; these are safety limits rather than CNB authorization. User-configurable resource limit persists in concurrency.json; existing values override the new default. Online public MCP URL persists in public-mcp-url.json (including an explicit null). The dashboard distinguishes process RSS from actual current cgroup v2 usage, if readable; unavailable measurements are unknown.
 
 Keep the HTTP endpoint private during trial. Do not expose the admin UI publicly. Bearer tokens are not ChatGPT OAuth. ChatGPT direct connection still requires proper OAuth discovery, resource/audience validation and identity binding, plus TLS; prefer an established OAuth provider rather than inventing a password grant or accepting arbitrary JWTs.
 
@@ -41,7 +41,7 @@ Open http://127.0.0.1:8082 and enter the admin token. Docker Compose users shoul
 
 ## Docker Compose 安装与升级
 
-使用 Docker Compose V2 插件，默认 GHCR 镜像 ghcr.io/ripotala2024/cnb-mcp-tunnel:latest，AMD64/ARM64 均由发布流水线测试后才更新 manifest。若仓库包非公开，需要先登录 GHCR；不把仓库访问令牌写进 Compose 文件。仅用于独立内部测试，不能与旧部署使用同一个 Tunnel ID。
+使用 Docker Compose V2 插件，默认 GHCR 镜像 ghcr.io/lingmiao-agent-os/cnb-mcp-tunnel:latest，AMD64/ARM64 均由发布流水线测试后才更新 manifest。若仓库包非公开，需要先登录 GHCR；不把仓库访问令牌写进 Compose 文件。仅用于独立内部测试，不能与旧部署使用同一个 Tunnel ID。
 
 首次安装：
 
@@ -51,7 +51,7 @@ Open http://127.0.0.1:8082 and enter the admin token. Docker Compose users shoul
     docker compose --env-file .env.gateway -f docker-compose.gateway.yml up -d --pull always --wait
     docker compose --env-file .env.gateway -f docker-compose.gateway.yml ps
 
-管理后台默认 http://127.0.0.1:8082，MCP 地址 http://127.0.0.1:8082/mcp。远端测试机用 SSH 本地端口转发，或通过可信内网的 TLS 反向代理访问；公网不要暴露管理页面。配置项 GATEWAY_BIND_ADDRESS、GATEWAY_PUBLISH_PORT、GATEWAY_CPUS、GATEWAY_MEMORY_LIMIT 可在 .env.gateway 内修改并使用 --env-file 参数。默认 4 CPU / 2GiB 内存，未承诺真实多 Tunnel 满载能力。
+管理后台默认 http://127.0.0.1:8082，MCP 地址 http://127.0.0.1:8082/mcp。远端测试机用 SSH 本地端口转发，或通过可信内网的 TLS 反向代理访问；公网不要暴露管理页面。配置项 GATEWAY_BIND_ADDRESS、GATEWAY_PUBLISH_PORT、GATEWAY_CPUS、GATEWAY_MEMORY_LIMIT 可在 .env.gateway 内修改并使用 --env-file 参数。默认 4 CPU / 4GiB 内存、无额外 Swap、2048 任务（GATEWAY_PIDS_LIMIT）；容器日志 10MiB × 3。未承诺 32 路真实多用户满载能力。现有资源覆盖值仍然有效。
 
 以后更新（确认没有运行中的写操作，已保存工作并备份命名卷和原始主密钥）：
 
