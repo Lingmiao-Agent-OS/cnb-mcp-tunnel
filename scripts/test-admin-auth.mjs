@@ -70,6 +70,68 @@ try{
   await gateway.close();gateway=undefined;
   await start({}); // Bootstrap password can be removed after migration.
   assert.equal((await login(next)).status,200);
+  // The SSO path must not mint a local bearer, trust public headers, or authorize MCP.
+  await gateway.close();gateway=undefined;
+  const ssoKey='ab'.repeat(32),ssoOrigin='https://cnb-admin.example.test';
+  const adminFrameOrigin='https://console.example.test';
+  await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin:'*'}));
+  for(const value of ['https://*.example.test','https://console.example.test;','https://console.example.test/','https://user@console.example.test'])await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin:value}));
+  await assert.rejects(createGateway({root,keyHex:'17'.repeat(32),adminFrameOrigin}));
+  await start({ssoProxyKey:ssoKey,ssoOrigin,adminFrameOrigin});
+  const headers={'X-Agent-OS-Admin-Key':ssoKey,'X-Agent-OS-Admin-User':'fixture-admin','X-Agent-OS-CSRF':'1'};
+  const callSso=(path,method='GET',extra={},body)=>fetch(origin+path,{method,headers:{...headers,...extra,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const csp=r=>r.headers.get('content-security-policy');
+  assert.match(csp(await api('/admin')),/frame-ancestors 'none';/);
+  assert.ok(csp(await callSso('/admin','GET',{'X-Agent-OS-CSRF':''})).includes('frame-ancestors '+adminFrameOrigin+';'));
+  assert.match(csp(await callSso('/admin','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})),/frame-ancestors 'none';/);
+  assert.match(csp(await callSso('/admin.js')),/frame-ancestors 'none';/);
+  for(const path of ['/admin','/admin/']){
+    const page=await callSso(path,'GET',{'X-Agent-OS-CSRF':''});
+    const embedded=(await page.text()).match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert(embedded);
+    assert(csp(page).includes("script-src 'sha256-"+createHash('sha256').update(embedded,'utf8').digest('base64')+"'"));
+    assert.equal(page.headers.get('referrer-policy'),'strict-origin');
+  }
+  assert.equal((await callSso('/api/admin/login','POST',{Origin:ssoOrigin},{username:'admin',password:next})).status,403);
+  assert.equal((await api('/api/admin/session')).status,401);
+  assert.equal((await callSso('/api/admin/session','GET',{'X-Agent-OS-Admin-Key':'00'.repeat(32)})).status,401);
+  assert.equal((await callSso('/api/overview','GET',{'X-Agent-OS-Admin-User':''})).status,401);
+  assert.equal((await callSso('/api/overview','GET',{'X-Agent-OS-CSRF':''})).status,401);
+  const result=await callSso('/api/admin/session');assert.equal(result.status,200);assert.deepEqual(await result.json(),{sso:true});
+  assert.equal((await callSso('/api/overview')).status,200);
+  assert.equal((await callSso('/api/settings','PATCH',{}, {limit:32})).status,401);
+  assert.equal((await callSso('/api/settings','PATCH',{Origin:'https://evil.example.test'}, {limit:32})).status,401);
+  assert.equal((await callSso('/api/settings','PATCH',{Origin:ssoOrigin}, {limit:32})).status,200);
+  assert.equal((await callSso('/api/admin/password','POST',{Origin:ssoOrigin},{currentPassword:next,newPassword:old})).status,403);
+  assert.equal((await callSso('/api/admin/logout','POST',{Origin:ssoOrigin})).status,403);
+  const mcpInit={jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}};
+  assert.equal((await callSso('/mcp','POST',{Origin:ssoOrigin},mcpInit)).status,403,'MCP origin guard runs first');
+  assert.equal((await callSso('/mcp','POST',{},mcpInit)).status,401,'Valid admin proxy headers are not MCP credentials');
+  assert.equal((await login(next)).status,200);
+  assert.equal((await api('/api/overview','GET',undefined,'sso')).status,401);
+  assert.equal((await callSso('/','POST',{},mcpInit)).status,401,'root MCP never trusts admin headers');
+  assert.equal((await callSso('/api/settings/sessions','PATCH',{Origin:ssoOrigin},{perAccount:256,global:2048})).status,200);
+  assert.equal((await callSso('/api/sessions')).status,200);
+  // Establish a synthetic HTTP session; a frozen preview must not be usable by
+  // another SSO administrator, a local administrator, or without CSRF.
+  const init=await fetch(origin+'/',{method:'POST',headers:{Authorization:'Bearer '+entry.accessToken,Accept:'application/json, text/event-stream','Content-Type':'application/json'},body:JSON.stringify({...mcpInit,params:{...mcpInit.params,capabilities:{},clientInfo:{name:'fixture',version:'1'}}})});
+  assert.equal(init.status,200);const sessionId=init.headers.get('mcp-session-id');assert(sessionId);await init.json();
+  const notified=await fetch(origin+'/',{method:'POST',headers:{Authorization:'Bearer '+entry.accessToken,Accept:'application/json, text/event-stream','Content-Type':'application/json','Mcp-Session-Id':sessionId,'Mcp-Protocol-Version':'2025-03-26'},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
+  assert.equal(notified.status,202);
+  const preview=await callSso('/api/sessions/reclaim/preview','POST',{Origin:ssoOrigin},{scope:'all'});
+  assert.equal(preview.status,200);const {previewId}=await preview.json();assert(previewId);
+  const other=await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin,'X-Agent-OS-Admin-User':'different-admin'},{previewId});
+  assert.equal(other.status,409);
+  const local=(await(await login(next)).json()).sessionToken;
+  assert.equal((await api('/api/sessions/reclaim','POST',{previewId},local)).status,409);
+  assert.equal((await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin,'X-Agent-OS-CSRF':''},{previewId})).status,401);
+  const reclaimed=await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin},{previewId});
+  assert.equal(reclaimed.status,200);assert.equal((await reclaimed.json()).reclaimed,1);
+  assert.equal((await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin},{previewId})).status,409);
+  await gateway.close();gateway=undefined;
+  await start({});
+  assert.equal((await callSso('/api/admin/session')).status,401,'SSO disabled by default');
+  assert.match(csp(await callSso('/admin')),/frame-ancestors 'none';/);
   // Deterministic idle expiry and rate limit using a fake clock.
   const isolated=join(root,'clock');await fs.mkdir(isolated);let time=0;
   const auth=await createAdminAuth({root:isolated,bootstrapPassword:old,atomicWrite:fs.writeFile,now:()=>time});

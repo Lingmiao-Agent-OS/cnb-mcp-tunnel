@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { createAdminAuth } from './admin-auth.mjs';
+import { createAdminAuth, createProxyAdminAuth } from './admin-auth.mjs';
 import { createChatGptOAuth } from './chatgpt-oauth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
 import { readResourceLimits } from './resource-limits.mjs';
@@ -111,6 +111,8 @@ const killGroup = (child, signal) => {
 export async function createGateway({
   root, keyHex, adminToken, adminPassword, publicUrl=process.env.GATEWAY_PUBLIC_MCP_URL,
   defaultPublicUrl=process.env.GATEWAY_DEFAULT_PUBLIC_MCP_URL,
+  ssoProxyKey=process.env.GATEWAY_SSO_PROXY_KEY,ssoOrigin=process.env.GATEWAY_SSO_ORIGIN,
+  adminFrameOrigin=process.env.GATEWAY_ADMIN_FRAME_ORIGIN,
   launch = env => spawn('/usr/local/bin/tunnel-client', ['run'], { env, detached: true, stdio: 'ignore' }),
   firstPort = 18080,
   restartMs = 3000,
@@ -121,6 +123,12 @@ export async function createGateway({
   if (!/^[0-9a-fA-F]{64}$/.test(keyHex || ''))
     throw new Error('GATEWAY_MASTER_KEY (64 hex characters) is required');
   if(!Number.isInteger(maxHttpWorkers)||maxHttpWorkers<1||maxHttpWorkers>128)throw new Error('GATEWAY_MAX_HTTP_WORKERS must be 1–128');
+  const proxyAdmin=createProxyAdminAuth({key:ssoProxyKey,origin:ssoOrigin});
+  if(adminFrameOrigin){
+    let allowed;
+    try{allowed=new URL(adminFrameOrigin);}catch{throw new Error('Invalid GATEWAY_ADMIN_FRAME_ORIGIN');}
+    if(!ssoProxyKey||!ssoOrigin||allowed.protocol!=='https:'||allowed.origin!==adminFrameOrigin||allowed.username||allowed.password||adminFrameOrigin===ssoOrigin||!(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(allowed.hostname)))throw new Error('GATEWAY_ADMIN_FRAME_ORIGIN requires SSO and a distinct exact HTTPS console origin');
+  }
   const key = Buffer.from(keyHex, 'hex');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
   const endpointPath=join(root,'public-mcp-url.json');
@@ -310,10 +318,12 @@ export async function createGateway({
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && ['/healthz', '/readyz'].includes(url.pathname)) return json(res, closing ? 503 : 200, { ok: !closing });
       if (req.method === 'GET' && ['/admin', '/admin/', '/admin/admin.js', '/admin.js'].includes(url.pathname)) {
+        const trustedPage=!url.pathname.endsWith('.js')&&proxyAdmin.trustedNavigation(req);
+        const frameCsp=adminFrameOrigin&&trustedPage?adminCsp.replace("frame-ancestors 'none';",'frame-ancestors '+adminFrameOrigin+';'):adminCsp;
         res.writeHead(200, {
           'Content-Type': !url.pathname.endsWith('.js') ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
-          'Content-Security-Policy': adminCsp,
-          'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
+          'Content-Security-Policy': frameCsp,
+          'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': trustedPage?'strict-origin':'no-referrer', 'Cache-Control': 'no-store',
         });
         return res.end(!url.pathname.endsWith('.js') ? adminHtml : adminJs);
       }
@@ -327,16 +337,28 @@ export async function createGateway({
       }
       if (!url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
       const adminHeader=req.headers.authorization;
+      const sso=proxyAdmin(req);
+      const requireRequestAdmin=()=>{if(!sso)admin.requireAdmin(adminHeader);};
+      // Never hash undefined for SSO. Keep local previews bound to their local session,
+      // and bind proxy previews to the verified administrator subject in a distinct namespace.
+      const previewOwner=()=>sso?hash('agent-os-sso:'+req.headers['x-agent-os-admin-user']):hash(adminHeader);
+      if(req.method==='GET'&&url.pathname==='/api/admin/session'){
+        if(!sso)return json(res,401,{error:'Unauthorized'});
+        return json(res,200,{sso:true});
+      }
       if(req.method==='POST'&&url.pathname==='/api/admin/login'){
+        if(proxyAdmin.trustedIdentity(req))return json(res,403,{error:'Use Agent-OS SSO on this management host'});
         if(closing)return json(res,503,{error:'Gateway shutting down'});
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
         return json(res,200,await admin.login(await readBody(req)));
       }
-      if(!admin.authorized(adminHeader))return json(res,401,{error:'Unauthorized'});
+      if(!sso&&!admin.authorized(adminHeader))return json(res,401,{error:'Unauthorized'});
       if(req.method==='POST'&&url.pathname==='/api/admin/logout'){
+        if(sso)return json(res,403,{error:'Sign out through Agent-OS authentication proxy'});
         admin.logout(adminHeader);return json(res,200,{ok:true});
       }
       if(req.method==='POST'&&url.pathname==='/api/admin/password'){
+        if(sso)return json(res,403,{error:'Local password changes require local recovery login'});
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
         const input=await readBody(req);
         const task=mutation.then(async()=>{
@@ -358,7 +380,7 @@ export async function createGateway({
         try{next=publicMcpUrl(input.publicMcpUrl);}catch{fail('Enter an HTTPS origin, without credentials, query or fragment');}
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           await atomicWrite(endpointPath,JSON.stringify({publicMcpUrl:next}));
           endpoint=next||deploymentUrl;endpointSource=next?'saved':deploymentSource;oauth.sync();
           event('admin','public MCP URL updated');
@@ -373,8 +395,8 @@ export async function createGateway({
         if(closing)return json(res,503,{error:'Gateway shutting down'});
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
         const query=reclaimQuery(await readBody(req));
-        admin.requireAdmin(adminHeader);
-        const owner=hash(adminHeader);prunePreviews();
+        requireRequestAdmin();
+        const owner=previewOwner();prunePreviews();
         for(const [id,p] of previews)if(p.owner===owner)previews.delete(id);
         const {plan,...summary}=http.previewReclaim(query);
         if(!plan.length)return json(res,200,{...summary,previewId:null,expiresInSeconds:120});
@@ -389,9 +411,9 @@ export async function createGateway({
         if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!uuid(input.previewId))fail('Invalid reclaim preview');
         const task=mutation.then(()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);prunePreviews();
+          requireRequestAdmin();prunePreviews();
           const p=previews.get(input.previewId);
-          if(!p||p.owner!==hash(adminHeader))return {expired:true};
+          if(!p||p.owner!==previewOwner())return {expired:true};
           previews.delete(input.previewId);
           const result=http.reclaimSessions(p.plan);
           const skipped=result.previewCount-result.reclaimed;
@@ -408,7 +430,7 @@ export async function createGateway({
         try{next=validateSessionRecovery(input);}catch(e){fail(e.message);}
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           await atomicWrite(recoveryPath,JSON.stringify(next));
           const effective=http.setSessionRecovery(next);
           event('admin','HTTP session recovery updated');
@@ -423,7 +445,7 @@ export async function createGateway({
         try{next=validateSessionLimits(input);}catch(e){fail(e.message);}
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           await atomicWrite(sessionLimitPath,JSON.stringify(next));
           const effective=http.setSessionLimits(next);
           event('admin','HTTP session limits updated');
@@ -437,7 +459,7 @@ export async function createGateway({
         if(!Number.isInteger(input?.limit)||input.limit<1||input.limit>128||Object.keys(input).length!==1)fail('Concurrency must be 1–128');
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           await atomicWrite(limitPath,JSON.stringify({limit:input.limit}));
           gate.setLimit(input.limit);return gate.stats();
         });
@@ -447,7 +469,7 @@ export async function createGateway({
       if(rotateId){
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
-          admin.requireAdmin(adminHeader);
+          requireRequestAdmin();
           const old=entries.find(e=>e.id===rotateId&&e.type==='http');
           if(!old)fail('Unknown HTTP connection');
           const accessToken=randomBytes(32).toString('base64url');
@@ -467,7 +489,7 @@ export async function createGateway({
       const input = await readBody(req);
       const task = mutation.then(async () => {
         if (closing) fail('Gateway shutting down');
-        admin.requireAdmin(adminHeader);
+        requireRequestAdmin();
         const old = update ? entries.find(e => e.id === id) : undefined;
         if (update && !old) fail('Unknown connection');
         let accessToken;
