@@ -6,7 +6,7 @@ import { publicMcpUrl } from './public-mcp-url.mjs';
 import { readResourceLimits } from './resource-limits.mjs';
 import { createGate } from './request-gate.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
-import { DEFAULT_SESSION_LIMITS,validateSessionLimits,DEFAULT_SESSION_RECOVERY,validateSessionRecovery,SESSION_STATES,SESSION_SORTS } from './http-session-store.mjs';
+import { DEFAULT_SESSION_LIMITS,validateSessionLimits,DEFAULT_SESSION_RECOVERY,validateSessionRecovery,DEFAULT_MANUAL_MIN_IDLE_SECONDS,validateManualMinIdleSeconds,SESSION_STATES,SESSION_SORTS } from './http-session-store.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
@@ -185,9 +185,12 @@ export async function createGateway({
   }
   function reclaimQuery(input){
     if(!input||typeof input!=='object'||Array.isArray(input))fail('Invalid reclaim scope');
-    if(input.scope==='all'&&Object.keys(input).length===1)return {scope:'all'};
-    if(input.scope==='account'&&Object.keys(input).length===2)return {scope:'account',accountId:validateAccount(input.accountId)};
-    if(input.scope==='selected'&&Object.keys(input).length===2&&Array.isArray(input.ids)&&input.ids.length>=1&&input.ids.length<=100&&input.ids.every(uuid)&&new Set(input.ids).size===input.ids.length)return {scope:'selected',ids:input.ids};
+    let minIdleSeconds;
+    try{minIdleSeconds=validateManualMinIdleSeconds(Object.hasOwn(input,'minIdleSeconds')?input.minIdleSeconds:input.scope==='selected'?0:DEFAULT_MANUAL_MIN_IDLE_SECONDS);}catch(e){fail(e.message);}
+    const keys=Object.keys(input).filter(key=>key!=='minIdleSeconds');
+    if(input.scope==='all'&&keys.length===1)return {scope:'all',minIdleSeconds};
+    if(input.scope==='account'&&keys.length===2)return {scope:'account',accountId:validateAccount(input.accountId),minIdleSeconds};
+    if(input.scope==='selected'&&keys.length===2&&Array.isArray(input.ids)&&input.ids.length>=1&&input.ids.length<=100&&input.ids.every(uuid)&&new Set(input.ids).size===input.ids.length)return {scope:'selected',ids:input.ids,minIdleSeconds};
     fail('Invalid reclaim scope or selection');
   }
   function prunePreviews(){
@@ -402,7 +405,7 @@ export async function createGateway({
         if(!plan.length)return json(res,200,{...summary,previewId:null,expiresInSeconds:120});
         if(previews.size>=8)return json(res,429,{error:'Too many active reclaim previews; retry later'});
         const previewId=randomUUID();
-        previews.set(previewId,{owner,expires:sessionClock()+120000,scope:query.scope,accountId:query.accountId,plan});
+        previews.set(previewId,{owner,expires:sessionClock()+120000,scope:query.scope,accountId:query.accountId,minIdleSeconds:query.minIdleSeconds,plan});
         return json(res,200,{...summary,previewId,expiresInSeconds:120});
       }
       if(req.method==='POST'&&url.pathname==='/api/sessions/reclaim'){
@@ -417,7 +420,7 @@ export async function createGateway({
           previews.delete(input.previewId);
           const result=http.reclaimSessions(p.plan);
           const skipped=result.previewCount-result.reclaimed;
-          event(p.accountId||'admin','HTTP 会话手动回收：'+result.reclaimed+' 条，跳过 '+skipped+' 条（'+({all:'全部空闲',account:'按账号',selected:'所选'}[p.scope])+'）');
+          event(p.accountId||'admin','HTTP 会话手动回收：'+result.reclaimed+' 条，跳过 '+skipped+' 条（'+({all:'全部空闲',account:'按账号',selected:'所选'}[p.scope])+'，最短空闲 '+p.minIdleSeconds+' 秒）');
           return result;
         });
         mutation=task.catch(()=>{});

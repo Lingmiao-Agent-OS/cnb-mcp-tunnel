@@ -118,7 +118,7 @@ try{
   assert.equal(init.status,200);const sessionId=init.headers.get('mcp-session-id');assert(sessionId);await init.json();
   const notified=await fetch(origin+'/',{method:'POST',headers:{Authorization:'Bearer '+entry.accessToken,Accept:'application/json, text/event-stream','Content-Type':'application/json','Mcp-Session-Id':sessionId,'Mcp-Protocol-Version':'2025-03-26'},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})});
   assert.equal(notified.status,202);
-  const preview=await callSso('/api/sessions/reclaim/preview','POST',{Origin:ssoOrigin},{scope:'all'});
+  const preview=await callSso('/api/sessions/reclaim/preview','POST',{Origin:ssoOrigin},{scope:'all',minIdleSeconds:0});
   assert.equal(preview.status,200);const {previewId}=await preview.json();assert(previewId);
   const other=await callSso('/api/sessions/reclaim','POST',{Origin:ssoOrigin,'X-Agent-OS-Admin-User':'different-admin'},{previewId});
   assert.equal(other.status,409);

@@ -162,7 +162,7 @@ try{
   assert.equal(ra.result.content[0].text,'fixture-alpha');assert.equal(rb.result.content[0].text,'fixture-beta');
   assert.notEqual(launched[0].root,launched[1].root);
   assert.equal((await mcp(tb.access_token,sa,rpc('tools/list'))).status,404);
-  const mp=await admin('/api/sessions/reclaim/preview','POST',{scope:'account',accountId:a.id});
+  const mp=await admin('/api/sessions/reclaim/preview','POST',{scope:'account',accountId:a.id,minIdleSeconds:0});
   assert.equal(mp.status,200);const preview=await mp.json();assert.equal(preview.eligible,1);
   const mr=await admin('/api/sessions/reclaim','POST',{previewId:preview.previewId});assert.equal(mr.status,200);assert.equal((await mr.json()).reclaimed,1);
   assert.equal((await mcp(ta.access_token,sa,rpc('tools/list'))).status,404);

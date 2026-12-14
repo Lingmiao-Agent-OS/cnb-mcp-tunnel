@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
-export const DEFAULT_SESSION_LIMITS=Object.freeze({perAccount:256,global:2048});
+export const DEFAULT_SESSION_LIMITS=Object.freeze({perAccount:1024,global:2048});
 export const MAX_ACCOUNT_SESSIONS=4096,MAX_GLOBAL_SESSIONS=32768;
-export const DEFAULT_SESSION_RECOVERY=Object.freeze({autoEnabled:true,idleSeconds:1800,initializationSeconds:60,sweepIntervalSeconds:30});
+export const DEFAULT_SESSION_RECOVERY=Object.freeze({autoEnabled:true,idleSeconds:600,initializationSeconds:60,sweepIntervalSeconds:30});
+export const DEFAULT_MANUAL_MIN_IDLE_SECONDS=300,MAX_MANUAL_MIN_IDLE_SECONDS=86400;
+export function validateManualMinIdleSeconds(value){
+  if(!Number.isInteger(value)||value<0||value>MAX_MANUAL_MIN_IDLE_SECONDS)throw new Error('Minimum idle time must be an integer 0–86400 seconds');
+  return value;
+}
 export function validateSessionLimits(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||
     !Number.isInteger(value.perAccount)||!Number.isInteger(value.global)||
@@ -25,7 +30,7 @@ export const SESSION_SORTS=['active','created-desc','created-asc','activity-desc
 // Transport state only; never owns a worker or a workspace.
 // The administrative handle is separate from the protocol session ID.
 export function createSessionStore({
-  limits=DEFAULT_SESSION_LIMITS,idleMs=30*60*1000,initializationMs=60000,
+  limits=DEFAULT_SESSION_LIMITS,idleMs=DEFAULT_SESSION_RECOVERY.idleSeconds*1000,initializationMs=DEFAULT_SESSION_RECOVERY.initializationSeconds*1000,
   recovery={...DEFAULT_SESSION_RECOVERY,idleSeconds:idleMs/1000,initializationSeconds:initializationMs/1000},
   handshakeGraceMs=10000,now=Date.now,onReclaim=()=>{},
 }={}){
@@ -148,17 +153,19 @@ export function createSessionStore({
     }));
     return {rows,total:matched.length,offset,limit};
   }
-  function preview({scope,ids,accountId}){
+  function preview({scope,ids,accountId,minIdleSeconds=scope==='selected'?0:DEFAULT_MANUAL_MIN_IDLE_SECONDS}){
+    const minimum=validateManualMinIdleSeconds(minIdleSeconds);
     const t=now(),plan=[];
-    let examined=0,protectedCount=0,missing=0;
+    let examined=0,protectedCount=0,recentCount=0,missing=0;
     const selected=scope==='selected'?ids.map(id=>handles.get(id)):[...records.values()].filter(s=>scope!=='account'||s.account===accountId);
     for(const s of selected){
       examined++;
       if(!s){missing++;continue;}
       if(!eligible(s,t)){protectedCount++;continue;}
-      plan.push({handle:s.handle,revision:s.revision});
+      if(t-s.last<minimum*1000){recentCount++;continue;}
+      plan.push({handle:s.handle,revision:s.revision,minIdleSeconds:minimum});
     }
-    return {plan,examined,protectedCount,missing,eligible:plan.length};
+    return {plan,examined,protectedCount,recentCount,missing,minIdleSeconds:minimum,eligible:plan.length};
   }
   function reclaim(plan){
     const t=now(),result={previewCount:plan.length,reclaimed:0,skippedBusy:0,skippedChanged:0,skippedMissing:0,skippedProtected:0};
@@ -169,7 +176,7 @@ export function createSessionStore({
       if(!s){result.skippedMissing++;continue;}
       if(s.inFlight){result.skippedBusy++;continue;}
       if(s.revision!==item.revision){result.skippedChanged++;continue;}
-      if(!eligible(s,t)){result.skippedProtected++;continue;}
+      if(!eligible(s,t)||t-s.last<item.minIdleSeconds*1000){result.skippedProtected++;continue;}
       if(remove(s,'manual'))result.reclaimed++;
     }
     return result;

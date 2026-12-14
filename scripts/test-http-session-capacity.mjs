@@ -85,13 +85,13 @@ async function add(name){
 try{
   await start();
   const a=await add('alpha'),b=await add('beta');
-  let o=await overview();assert.equal(o.http.accountSessionLimit,256);assert.equal(o.http.sessionLimit,2048);
+  let o=await overview();assert.equal(o.http.accountSessionLimit,1024);assert.equal(o.http.sessionLimit,2048);
   assert.equal((await settings(512,4096,a.accessToken)).status,401);
   assert.equal((await settings(256,128)).status,400);
   const ids=[];
-  for(let i=0;i<300;i++)ids.push(await handshake(a.accessToken));
-  o=await overview();assert.equal(o.http.sessions,256);assert.equal(o.http.evictedSessions,44);assert.equal(o.http.rejectedSessions,0);assert.equal(launched.length,0);
-  assert.equal(o.http.accountSessions[a.id].total,256);
+  for(let i=0;i<1068;i++)ids.push(await handshake(a.accessToken));
+  o=await overview();assert.equal(o.http.sessions,1024);assert.equal(o.http.evictedSessions,44);assert.equal(o.http.rejectedSessions,0);assert.equal(launched.length,0);
+  assert.equal(o.http.accountSessions[a.id].total,1024);
   assert.equal((await mcp(a.accessToken,ids[0],rpc('ping'))).status,404);
   assert.equal((await mcp(b.accessToken,ids.at(-1),rpc('ping'))).status,404);
   const incomplete=await handshake(b.accessToken,false);tick(60000);
@@ -126,7 +126,7 @@ try{
   o=await overview();assert.equal(o.http.accountSessionLimit,512);assert.equal(o.http.sessionLimit,4096);assert.equal(o.http.sessions,0);assert.equal(o.http.rejectedSessions,0);
   assert.equal((await mcp(a.accessToken,fresh,rpc('ping'))).status,404);
   assert(await handshake(a.accessToken));assert.equal(o.http.workerLimit,64);assert.equal(o.concurrency.limit,1);
-  console.log('PASS: 300 real HTTP handshakes without DELETE, 256 bounded sessions, zero unnecessary rejections or workers, expiry, running/queued protection, per-account/global rejection metrics, saved limits and restart');
+  console.log('PASS: 1068 real HTTP handshakes without DELETE, 1024 bounded sessions, zero unnecessary rejections or workers, expiry, running/queued protection, per-account/global rejection metrics, saved limits and restart');
 }finally{
   await fs.writeFile(releaseFile,'go').catch(()=>{});
   await Promise.allSettled(pending);
