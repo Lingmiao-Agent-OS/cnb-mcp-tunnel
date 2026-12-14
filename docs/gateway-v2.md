@@ -7,6 +7,8 @@ This milestone adds a single-Pod supervisor for independent STDIO tunnels and a 
 - One gateway process can launch multiple independent Tunnel IDs, each with its own CLI credentials, home, health port and persistent Git workspace root. Duplicate IDs within the gateway are rejected. The same ID must never be active in another deployment.
 - 在「接入管理 → 编辑」中单独填写新 CNB Token 并确认属于同一 CNB 账号。留空保留原值。网关不联网验证归属或有效性，换人或更换 Tunnel ID 请新增接入。原工作区和现有客户端授权将继续使用新权限。
 - Admin-only `POST /api/connections/{id}/rotate-cnb-token` takes JSON fields `cnbToken` and `confirmSameAccount: true`. HTTP returns 409 while work is pending. The next tool request starts a fresh worker with existing sessions and OAuth grants. Enabled tunnels restart immediately and can interrupt work. Verify with a read-only call after saving.
+- 仅已停用的接入显示“删除”。管理员确认前请核对名称、ID 和工作区数。预览有效期两分钟，重新启用或修改接入后需重新预览。删除会移除网关中的接入凭据，不会撤销 CNB 平台上的令牌，也不会删除历史备份。
+- 默认保留原 ID 对应的 Git 目录，新接入不会继承。勾选永久清理后，网关先检查全部工作区。存在本地改动、未推送分支、标签、暂存堆栈或远端不可核验时，取消删除。接入移除后如文件清理失败，页面会提示运维复核。
 - AES-256-GCM encrypted configuration on PVC, separate master key and admin bearer token in a Kubernetes Secret. Config is not returned by the API. The UI uses textContent and a restrictive CSP; the admin bearer token is in browser memory, not URL or storage. No public Ingress; use port-forward or an independently secured TLS admin endpoint.
 - Persistent native Git metadata and stable workspace IDs per connection; clean shutdown no longer deletes persistent roots. Legacy run/doctor and ephemeral native Git semantics remain default.
 - Automatic process exit retry and loopback readiness checks; fixed health ports assigned per active slot. Logs are bounded in-memory lifecycle events, not raw subprocess output.

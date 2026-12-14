@@ -144,6 +144,13 @@ try {
   assert.equal((await call('list_workspaces')).workspaces[0].head, committed.sha);
   assert.equal((await call('read', { id: persistentId, path: 'dirty.txt' })).content, 'dirty data');
   await call('cleanup', { id: persistentId }, /local changes|preservation/);
+  await assert.rejects(service.prepareRemoval([persistentId]));
+  await fs.unlink(join(persistentRoot,persistentId,'dirty.txt'));
+  await assert.rejects(service.prepareRemoval([persistentId]));
+  await call('push',{id:persistentId});
+  const cleanup=await service.prepareRemoval([persistentId]);
+  await cleanup();
+  assert.equal((await call('list_workspaces')).total,0);
   await service.close();
   service = undefined;
   service = await createGitService({ extraSettings: settings, persistentRoot: join(root, 'other-account'), quotaMiB: 32, idleTtlSeconds: 0 });

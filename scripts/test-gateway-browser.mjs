@@ -210,6 +210,7 @@ try{
     await page.unroute(routePattern);
   }
   await changeCredential(false);
+  assert.equal(await cloud.getByRole('button',{name:'删除',exact:true}).count(),0);
   const rotate=cloud.getByRole('button',{name:'重签访问令牌',exact:true});
   let count=writes.length;
   await rotate.click();await page.locator('#confirm-dialog').waitFor({state:'visible'});
@@ -363,8 +364,29 @@ try{
   assert.equal(writes.length,count+1);
   assert(await page.locator('#toast').isVisible());
   await snap('20-success-toast-mobile');
+  const remove=cloud.getByRole('button',{name:'删除',exact:true});
+  await remove.click();
+  await page.locator('#confirm-dialog').waitFor();
+  assert.match(await page.locator('#confirm-target').innerText(),/CloudCLI/);
+  assert(await page.locator('#cleanup-option').isHidden());
+  await noOverflow();
+  await page.locator('#confirm-cancel').click();
+  await page.setViewportSize({width:1440,height:900});
+  const deletion='**/api/connections/*/delete';
+  await page.route(deletion,route=>route.fulfill({status:409,json:{error:'删除预览已失效'}}));
+  await remove.click();
+  await page.locator('#confirm-submit').click();
+  await page.getByText(/删除预览已失效/).waitFor();
+  assert(await page.locator('#confirm-submit').isDisabled());
+  await page.locator('#confirm-cancel').click();
+  await page.unroute(deletion);
+  await page.setViewportSize({width:390,height:844});
   await page.locator('#connection-status').selectOption('disabled');assert.equal(await page.locator('#connections tr').count(),1);
   await page.locator('#connection-status').selectOption('');
+  await remove.click();
+  await page.locator('#confirm-submit').click();
+  await cloud.waitFor({state:'detached'});
+  await page.getByText('接入已删除',{exact:true}).first().waitFor();
   await tab('settings');await noOverflow();await snap('13-settings-mobile');
   const newPassword='new-browser-password-'+'x'.repeat(32);
   await page.locator('#current-password').fill(adminToken);await page.locator('#new-password').fill(newPassword);await page.locator('#confirm-password').fill(newPassword);

@@ -172,7 +172,7 @@ function gitFailure(command, code, stderr) {
     (reasons.find(([pattern]) => pattern.test(stderr))?.[1] ?? 'Check the arguments and workspace status.'));
 }
 
-function runGit(dir, command, args, { input, network = false, index, home, extraSettings = [], timeoutMs } = {}) {
+function runGit(dir, command, args, { input, network = false, credential = process.env.CNB_TOKEN, index, home, extraSettings = [], timeoutMs } = {}) {
   const env = {
     PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
@@ -180,7 +180,7 @@ function runGit(dir, command, args, { input, network = false, index, home, extra
     GIT_NO_REPLACE_OBJECTS: '1', GIT_CEILING_DIRECTORIES: dir,
     CNB_API_ENDPOINT: 'https://api.cnb.cool',
   };
-  if (network && process.env.CNB_TOKEN) env.CNB_TOKEN = process.env.CNB_TOKEN;
+  if (network && credential) env.CNB_TOKEN = credential;
   if (index) env.GIT_INDEX_FILE = index;
 
   return new Promise((resolve, reject) => {
@@ -241,6 +241,7 @@ export async function createGitService({
   extraSettings = [], now = Date.now,
   quotaMiB = process.env.CNB_GIT_WORKSPACE_QUOTA_MIB ?? '2048',
   idleTtlSeconds = process.env.CNB_GIT_IDLE_TTL_SECONDS ?? '86400',
+  credential,
   persistentRoot = process.env.CNB_GIT_PERSISTENT_ROOT,
 } = {}) {
   const quotaBytes = integerSetting(quotaMiB, 'CNB_GIT_WORKSPACE_QUOTA_MIB', 1, 1048576) * MIB;
@@ -283,7 +284,7 @@ export async function createGitService({
   let busy = false;
 
   function runIn(workspace, command, params, options) {
-    return runGit(workspace.dir, command, params, { ...options, home, extraSettings });
+    return runGit(workspace.dir, command, params, { ...options, credential, home, extraSettings });
   }
 
   function idleSeconds(workspace) {
@@ -560,6 +561,17 @@ export async function createGitService({
 
   let pending;
   return {
+    async prepareRemoval(ids) {
+      requireThat(persistentRoot && !busy && ids.length===workspaces.size, 'Workspace inventory changed');
+      for(const id of ids){
+        const workspace=workspaces.get(id);
+        requireThat(workspace && (await inspect(id,workspace,true)).safeToRemove,'Cannot verify workspace');
+        requireThat(!(await runIn(workspace,'for-each-ref',['--count=1','refs/stash','refs/tags'])), 'Local refs remain');
+      }
+      return async()=>{
+        for(const id of ids)await remove(id,workspaces.get(id));
+      };
+    },
     async call(name, args) {
       const tool = gitTools.find(item => item.name === name);
       if (!tool) return;

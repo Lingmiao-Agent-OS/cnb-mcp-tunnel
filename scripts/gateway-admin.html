@@ -181,6 +181,7 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:#c25743;backgrou
   <div class="dialog-body stack">
     <p id="confirm-description" class="confirm-description"></p>
     <div class="confirm-target">操作范围<strong id="confirm-target"></strong></div>
+    <div id="cleanup-option" hidden><label class="check"><input type="checkbox" id="cleanup-workspaces">同时永久删除 Git 工作区</label><p class="form-note">勾选后将核验远端。如有本地改动、未推送内容或核验失败，本次删除会取消。</p></div>
     <p id="confirm-message" class="notice" role="status"></p>
   </div>
   <div class="dialog-footer"><button id="confirm-cancel" type="button" class="secondary" autofocus>取消</button><button id="confirm-submit" type="button" class="destructive">确认</button></div>
