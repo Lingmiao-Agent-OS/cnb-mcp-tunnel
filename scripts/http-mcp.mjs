@@ -93,7 +93,7 @@ function openWorker(env, launch, timeoutMs) {
 export function createHttpMcp({
   envFor, authorize, authChallenge=()=> 'Bearer', oauthEnabled=()=>false, allowedOrigin=()=>false,
   launch = env => spawn('/usr/local/bin/cnb-mcp.sh', [], { env, detached:true, stdio:['pipe','pipe','ignore'] }),
-  idleMs = 10 * 60 * 1000, sessionMs = 30 * 60 * 1000, timeoutMs = 180000,
+  idleMs = 10 * 60 * 1000, sessionMs = DEFAULT_SESSION_RECOVERY.idleSeconds * 1000, timeoutMs = 180000,
   maxWorkers = 64, maxPending = 16,
   sessionLimits=DEFAULT_SESSION_LIMITS,sessionRecovery={...DEFAULT_SESSION_RECOVERY,idleSeconds:sessionMs/1000},sessionNow=Date.now,onSessionReclaim=()=>{},
 } = {}) {
