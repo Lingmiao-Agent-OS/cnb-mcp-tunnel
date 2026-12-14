@@ -211,10 +211,10 @@ export async function createGateway({
     const value=header.slice(7);
     return authenticateKey(value)||oauth.verify(value,path);
   }
-  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,sessionRecovery,onSessionReclaim:(kind,n)=>event('admin','HTTP 会话'+(kind==='expired'?'过期回收':'容量回收')+'：'+n+' 条'),...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,sessionRecovery,onSessionReclaim:(kind,n)=>event('admin',(kind==='expired'?'过期回收':'容量回收')+' '+n+' 条会话','会话回收'),...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
-  function event(id, message) {
-    logs.unshift({ time: new Date().toISOString(), id, message });
+  function event(id,message,category='接入管理',name=entries.find(entry=>entry.id===id)?.name) {
+    logs.unshift({time:new Date().toISOString(),id,name,category,message});
     if (logs.length > 500) logs.pop();
   }
   const deletionPlans=new WeakMap();
@@ -270,21 +270,22 @@ export async function createGateway({
       if (closing || slot.stopping) return;
       let child;
       try { child = launch(env); }
-      catch { event(entry.id, 'start failed; retry scheduled'); slot.timer = setTimeout(spawnOnce, restartMs); return; }
+      catch { event(entry.id, '隧道启动失败，稍后将自动重试','运行异常'); slot.timer = setTimeout(spawnOnce, restartMs); return; }
       slot.child = child;
       slot.closed = new Promise(resolve => {
-        child.once('error', () => event(entry.id, 'child launch failed'));
+        child.once('error', () => event(entry.id, '隧道进程启动失败，请检查运行环境','运行异常'));
         child.once('close', () => {
           // Reap remaining descendants before any replacement starts.
           try { killGroup(child, 'SIGKILL'); }
-          catch { slot.stopping = true; event(entry.id, 'process group cleanup failed; restart blocked'); }
+          catch { slot.stopping = true; event(entry.id, '旧进程未能清理，已暂停重启，请联系运维','运行异常'); }
           slot.child = null; slot.ready = false;
-          event(entry.id, slot.stopping ? 'stopped' : 'exited; retry scheduled');
+          if(slot.stopping)event(entry.id,'隧道已停止','隧道运行');
+          else event(entry.id,'隧道意外退出，稍后将自动重连','运行异常');
           if (!closing && !slot.stopping) slot.timer = setTimeout(spawnOnce, restartMs);
           resolve();
         });
       });
-      event(entry.id, 'start requested');
+      event(entry.id,'正在启动隧道','隧道运行');
     }
     spawnOnce();
   }
@@ -383,7 +384,7 @@ export async function createGateway({
         const task=mutation.then(async()=>{
           if(closing)fail('Gateway shutting down');
           await admin.change(adminHeader,input);
-          event('admin','administrator password changed');
+          event('admin','已修改管理员密码','安全设置');
           return {ok:true};
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
@@ -402,7 +403,7 @@ export async function createGateway({
           requireRequestAdmin();
           await atomicWrite(endpointPath,JSON.stringify({publicMcpUrl:next}));
           endpoint=next||deploymentUrl;endpointSource=next?'saved':deploymentSource;oauth.sync();
-          event('admin','public MCP URL updated');
+          event('admin','已更新 MCP 对外服务地址','网关设置');
           return {publicMcpUrl:endpoint,publicMcpUrlSource:endpointSource};
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
@@ -436,7 +437,9 @@ export async function createGateway({
           previews.delete(input.previewId);
           const result=http.reclaimSessions(p.plan);
           const skipped=result.previewCount-result.reclaimed;
-          event(p.accountId||'admin','HTTP 会话手动回收：'+result.reclaimed+' 条，跳过 '+skipped+' 条（'+({all:'全部空闲',account:'按账号',selected:'所选'}[p.scope])+'，最短空闲 '+p.minIdleSeconds+' 秒）');
+          const scope={all:'全部空闲会话',account:'指定接入',selected:'所选会话'}[p.scope];
+          const threshold=p.minIdleSeconds?'至少空闲 '+p.minIdleSeconds+' 秒':'不限空闲时长';
+          event(p.accountId||'admin','手动回收 '+result.reclaimed+' 条会话'+(skipped?'，跳过 '+skipped+' 条':'')+'（'+scope+'，'+threshold+'）','会话回收');
           return result;
         });
         mutation=task.catch(()=>{});
@@ -452,7 +455,7 @@ export async function createGateway({
           requireRequestAdmin();
           await atomicWrite(recoveryPath,JSON.stringify(next));
           const effective=http.setSessionRecovery(next);
-          event('admin','HTTP session recovery updated');
+          event('admin',effective.autoEnabled?'已开启自动回收，每 '+effective.sweepIntervalSeconds+' 秒检查一次，空闲 '+effective.idleSeconds/60+' 分钟后回收':'已关闭定时自动回收','网关设置');
           return effective;
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
@@ -467,7 +470,7 @@ export async function createGateway({
           requireRequestAdmin();
           await atomicWrite(sessionLimitPath,JSON.stringify(next));
           const effective=http.setSessionLimits(next);
-          event('admin','HTTP session limits updated');
+          event('admin','会话上限已调整为每个账号 '+effective.perAccount+' 条、全局 '+effective.global+' 条','网关设置');
           return effective;
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
@@ -480,7 +483,9 @@ export async function createGateway({
           if(closing)fail('Gateway shutting down');
           requireRequestAdmin();
           await atomicWrite(limitPath,JSON.stringify({limit:input.limit}));
-          gate.setLimit(input.limit);return gate.stats();
+          gate.setLimit(input.limit);
+          event('admin','工具调用并发上限已设为 '+input.limit,'网关设置');
+          return gate.stats();
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
       }
@@ -520,11 +525,15 @@ export async function createGateway({
             await http.invalidate(entry.id);
           }
           await persist(entries.filter(item=>item!==entry));
-          event(entry.id,'Disabled connection removed');
+          const outcome=ids.length?(cleanup?'已清理':'已保留')+' '+ids.length+' 个 Git 工作区':'未关联 Git 工作区';
           if(cleanup){
             try{await cleanup();}
-            catch{event(entry.id,'Workspace cleanup incomplete');return {incomplete:true};}
+            catch{
+              event(entry.id,'接入已删除，但工作区未全部清理，请联系运维检查','运行异常',entry.name);
+              return {incomplete:true};
+            }
           }
+          event(entry.id,'接入已删除，'+outcome,'接入管理',entry.name);
           return {removed:true};
         });
         mutation=task.catch(()=>{});
@@ -555,7 +564,7 @@ export async function createGateway({
             await stop(old.id);
             await start(next);
           }
-          event(old.id,'CNB Token rotated');
+          event(old.id,'已更换 CNB 令牌，原工作区和授权保留','安全设置');
           return {id:old.id};
         });
         mutation=task.catch(()=>{});
@@ -573,7 +582,7 @@ export async function createGateway({
           await persist(entries.map(e=>e.id===old.id?{...e,accessHash:hash(accessToken),authRevision:randomBytes(32).toString('hex')}:e));
           oauth.revokeAccount(old.id);
           await http.invalidate(old.id);
-          event(old.id,'HTTP access token rotated');
+          event(old.id,'已重签 MCP 访问令牌，旧令牌和原授权已失效','安全设置');
           return {id:old.id,accessToken};
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
@@ -605,7 +614,9 @@ export async function createGateway({
           if(entry.type==='http'){oauth.revokeAccount(entry.id);await http.invalidate(entry.id);}
           else {await stop(entry.id);await start(entry);}
         }
-        event(entry.id, old ? 'configuration updated' : 'connection added');
+        if(!old)event(entry.id,entry.enabled?'已新增并启用接入':'已新增接入，当前未启用');
+        else if(old.enabled!==entry.enabled)event(entry.id,entry.enabled?'已启用接入':'已停用接入，工作区已保留');
+        else event(entry.id,'已更新接入配置');
         return { id: entry.id,...(accessToken?{accessToken}:{}) };
       });
       mutation = task.catch(() => {});
