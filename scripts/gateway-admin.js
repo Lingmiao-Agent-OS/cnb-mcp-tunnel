@@ -132,7 +132,7 @@ function clearEditor(){
 }
 function loggedOut(message='',ok=false){
   epoch++;refreshSerial++;token='';connections=[];events=[];endpoint=null;endpointSource='unset';rowsKey='';logsKey='';limitDirty=false;sessionDirty=false;$('session-limit-form').reset();
-  recoveryDirty=false;$('session-recovery-form').reset();sessionSerial++;sessionOffset=0;sessionPageTotal=0;sessionRows=[];sessionAccountKey='';selectedSessions.clear();$('session-rows').replaceChildren();$('session-filter-account').replaceChildren(new Option('全部账号',''));for(const id of sessionFilters.slice(1))$(id).selectedIndex=0;write('session-reclaim-result','');
+  recoveryDirty=false;$('session-recovery-form').reset();sessionSerial++;sessionOffset=0;sessionPageTotal=0;sessionRows=[];sessionAccountKey='';selectedSessions.clear();$('session-rows').replaceChildren();$('session-filter-account').replaceChildren(new Option('全部账号',''));for(const id of sessionFilters.slice(1))$(id).selectedIndex=0;write('session-reclaim-result','');$('session-reclaim-min-idle').value='5';
   finishConfirmation();
   if($('endpoint-editor').open)$('endpoint-editor').close();
   $('endpoint-form').reset();notice('endpoint-message');
@@ -414,7 +414,7 @@ function updateSessionSelection(){
   $('session-select-page').disabled=reclaimBusy||!selectable.length;
   $('session-reclaim-selected').disabled=reclaimBusy||!selectedSessions.size;
   $('session-reclaim-account').disabled=reclaimBusy||!$('session-filter-account').value;
-  $('session-reclaim-all').disabled=reclaimBusy;
+  $('session-reclaim-all').disabled=reclaimBusy;$('session-reclaim-min-idle').disabled=reclaimBusy;
   for(const item of $('session-rows').querySelectorAll('input[data-session-handle]')){
     const s=sessionRows.find(x=>x.id===item.dataset.sessionHandle);
     item.checked=selectedSessions.has(item.dataset.sessionHandle);item.disabled=reclaimBusy||!s?.reclaimable;
@@ -477,12 +477,19 @@ $('session-select-page').addEventListener('click',()=>{
 });
 async function reclaimSessions(query,target){
   if(reclaimBusy||!token)return;
+  if(query.scope!=='selected'){
+    const field=$('session-reclaim-min-idle'),minutes=field.valueAsNumber;
+    field.removeAttribute('aria-invalid');
+    if(!Number.isInteger(minutes)||minutes<0||minutes>1440){field.setAttribute('aria-invalid','true');field.focus();showError(new Error('最短空闲时间须为 0–1440 的整数分钟'));return;}
+    query={...query,minIdleSeconds:minutes*60};
+  }
   reclaimBusy=true;const current=epoch;updateSessionSelection();
   try{
     const p=await api('/api/sessions/reclaim/preview','POST',query);
     if(current!==epoch)return;
-    if(!p.eligible){notice('message','没有可回收的会话；受保护 '+fmt(p.protectedCount)+' 条，已消失 '+fmt(p.missing)+' 条。');return;}
-    const result=await confirmOperation({title:'回收会话',description:'预计回收 '+fmt(p.eligible)+' 条，受保护 '+fmt(p.protectedCount)+' 条，已消失 '+fmt(p.missing)+' 条。仅处理本次预览中的空闲会话，新活动、执行及排队中的会话会跳过；不会取消构建或删除 Git 工作区。',target,label:'确认回收',execute:()=>api('/api/sessions/reclaim','POST',{previewId:p.previewId})});
+    const condition='条件：'+(p.minIdleSeconds>0?'空闲至少 '+fmt(p.minIdleSeconds/60)+' 分钟':'不限空闲时长')+'；保留未达阈值 '+fmt(p.recentCount)+' 条，受保护 '+fmt(p.protectedCount)+' 条，已消失 '+fmt(p.missing)+' 条。';
+    if(!p.eligible){const summary='没有可回收的会话。'+condition;write('session-reclaim-result',summary);notice('message',summary);return;}
+    const result=await confirmOperation({title:'回收会话',description:'预计回收 '+fmt(p.eligible)+' 条。'+condition+'仅处理本次预览中的空闲会话，新活动、执行及排队中的会话会跳过；不会取消构建或删除 Git 工作区。',target,label:'确认回收',execute:()=>api('/api/sessions/reclaim','POST',{previewId:p.previewId})});
     if(current!==epoch||!result)return;
     const r=result.result,skipped=r.previewCount-r.reclaimed;
     const summary='已回收 '+fmt(r.reclaimed)+' 条，跳过 '+fmt(skipped)+' 条（处理中 '+fmt(r.skippedBusy)+'、新活动 '+fmt(r.skippedChanged)+'、已消失 '+fmt(r.skippedMissing)+'、其他保护 '+fmt(r.skippedProtected)+'）。';
