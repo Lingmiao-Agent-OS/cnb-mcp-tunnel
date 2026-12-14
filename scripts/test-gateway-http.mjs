@@ -102,6 +102,11 @@ try{
   assert.equal((await admin(removal,'POST',{previewId:plan.previewId,cleanup:false})).status,200);
   assert.equal((await admin(removal,'POST',{previewId:plan.previewId,cleanup:false})).status,409);
   assert.equal(await fs.readFile(join(folder,'local.txt'),'utf8'),'preserve');
+  const history=(await (await admin('/api/overview')).json()).logs.filter(item=>item.id===a.id);
+  assert.equal(history[0].name,'alpha');
+  assert.equal(history[0].message,'接入已删除，已保留 1 个 Git 工作区');
+  assert(history.every(item=>item.name==='alpha'&&item.category&&/[一-龥]/.test(item.message)));
+  assert(!JSON.stringify(history).includes('fixture-alpha'));
   const raw=await fs.readFile(join(root,'connections.enc.json'),'utf8');assert(!raw.includes(a.accessToken)&&!raw.includes('fixture-alpha'));
   assert(!raw.includes(payload.cnbToken));
   await gateway.close();gateway=undefined;

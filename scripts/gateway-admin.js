@@ -3,7 +3,8 @@
 const $=id=>document.getElementById(id);
 const tabs=[...document.querySelectorAll('[data-tab]')];
 const labels={ready:'就绪',available:'可接入',starting:'连接中',retrying:'重连中',disabled:'已停用',stopping:'停止中',blocked:'已阻塞'};
-const eventLabels={'administrator password changed':'管理员密码已修改','public MCP URL updated':'MCP 对外服务地址已更新','HTTP session limits updated':'HTTP 会话容量已更新','HTTP session recovery updated':'HTTP 会话回收策略已更新'};
+const logDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const logTones={'接入管理':'access','安全设置':'security','会话回收':'session','网关设置':'settings','隧道运行':'tunnel','运行异常':'error'};
 let token='',editing=null,connections=[],events=[],endpoint=null,endpointSource='unset',activeTab='overview';
 let epoch=0,refreshSerial=0,refreshing=false,rowsKey='',logsKey='',limitDirty=false,sessionDirty=false;
 let savingEntry=false,loginBusy=false,passwordBusy=false,limitBusy=false,endpointBusy=false,sessionBusy=false;
@@ -143,7 +144,7 @@ function loggedOut(message='',ok=false){
   if($('editor').open)$('editor').close();
   if($('issued').open)$('issued').close();
   clearIssued();clearEditor();$('password-form').reset();
-  $('connections').replaceChildren();$('logs').replaceChildren();$('connection-search').value='';$('connection-type').value='';$('connection-status').value='';$('log-search').value='';
+  $('connections').replaceChildren();$('logs').replaceChildren();$('connection-search').value='';$('connection-type').value='';$('connection-status').value='';$('log-search').value='';$('log-category').value='';
   $('admin-token').value='';$('admin-token').type='password';$('toggle-password').textContent='显示';$('toggle-password').setAttribute('aria-pressed','false');$('toggle-password').setAttribute('aria-label','显示密码');
   $('dashboard').hidden=true;$('auth').hidden=false;$('password-form').hidden=false;$('sso-password-note').hidden=true;write('account-label','admin');write('account-kind','本地管理员');
   selectTab('overview');notice('login-message',message,ok);
@@ -244,16 +245,25 @@ function renderConnections(){
 }
 function renderLogs(){
   const query=$('log-search').value.trim().toLowerCase(),names=new Map(connections.map(c=>[c.id,c.name]));
-  const records=events.map(e=>({time:e.time,name:names.get(e.id)||(e.id==='admin'?'管理员':e.id),event:eventLabels[e.message]||e.message}))
-    .filter(e=>!query||(e.time+' '+e.name+' '+e.event).toLowerCase().includes(query));
+  const category=$('log-category').value;
+  const records=events.filter(item=>!category||item.category===category).map(item=>{
+    const date=new Date(item.time);
+    const time=Number.isNaN(date.getTime())?'时间未知':logDate.format(date).replaceAll('/','-');
+    const name=item.name||names.get(item.id)||(item.id==='admin'?'网关':'已删除的接入');
+    return {...item,time,name};
+  })
+    .filter(item=>!query||[item.time,item.category,item.name,item.id,item.message].join(' ').toLowerCase().includes(query));
   const key=JSON.stringify([records,events.length,query]);if(key===logsKey)return;logsKey=key;
   const fragment=document.createDocumentFragment();
   if(!records.length){
-    const empty=node('div','empty');empty.append(node('h3','','暂无事件'),node('p','',query?'没有匹配的事件记录。':'连接或配置变化会显示在这里。'));fragment.append(empty);
+    const empty=node('div','empty');
+    empty.append(node('h3','','暂无事件'),node('p','',query||category?'没有匹配的记录，请调整筛选条件。':'接入和配置发生变化后，记录会显示在这里。'));fragment.append(empty);
   }
   for(const e of records){
-    const time=new Date(e.time),row=node('div','log-entry');
-    row.append(node('div','log-time',Number.isNaN(time.getTime())?e.time:time.toLocaleString('zh-CN',{hour12:false})),node('div','log-name',e.name),node('div','log-event',e.event));
+    const row=node('div','log-entry');
+    const subject=node('div','log-name',e.name);
+    if(e.id!=='admin')subject.append(node('span','log-id','编号 '+e.id.slice(0,8)));
+    row.append(node('time','log-time',e.time),node('span','log-tag '+logTones[e.category],e.category),subject,node('div','log-event',e.message));
     fragment.append(row);
   }
   $('logs').replaceChildren(fragment);write('log-count','显示 '+records.length+' / '+events.length+' 条事件');
@@ -317,6 +327,7 @@ async function refresh(){
 }
 for(const id of ['connection-search','connection-type','connection-status'])$(id).addEventListener(id==='connection-search'?'input':'change',renderConnections);
 $('log-search').addEventListener('input',renderLogs);
+$('log-category').addEventListener('change',renderLogs);
 $('refresh').addEventListener('click',()=>refresh().catch(showError));
 $('refresh-logs').addEventListener('click',()=>refresh().catch(showError));
 

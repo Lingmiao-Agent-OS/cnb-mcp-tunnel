@@ -387,6 +387,27 @@ try{
   await page.locator('#confirm-submit').click();
   await cloud.waitFor({state:'detached'});
   await page.getByText('接入已删除',{exact:true}).first().waitFor();
+  await tab('logs');
+  const deleted=page.locator('#logs .log-entry').filter({hasText:'接入已删除'});
+  await deleted.waitFor();
+  assert.match(await deleted.innerText(),/CloudCLI 测试接入/);
+  assert.match(await deleted.innerText(),/未关联 Git 工作区/);
+  await noOverflow();await snap('21-logs-mobile');
+  const shortId=(await deleted.locator('.log-id').innerText()).slice(-8);
+  await page.locator('#log-search').fill(shortId);
+  await page.locator('#log-category').selectOption('接入管理');
+  assert(await deleted.isVisible());
+  await page.locator('#log-category').selectOption('安全设置');
+  assert(await deleted.isHidden());
+  await page.locator('#log-category').selectOption('');
+  await page.locator('#log-search').fill('接入已删除');
+  assert.equal(await page.locator('#logs .log-entry').count(),1);
+  await page.locator('#log-search').fill('');
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('#log-search').blur();
+  await noOverflow();await snap('22-logs-desktop');
+  await page.setViewportSize({width:390,height:844});
+
   await tab('settings');await noOverflow();await snap('13-settings-mobile');
   const newPassword='new-browser-password-'+'x'.repeat(32);
   await page.locator('#current-password').fill(adminToken);await page.locator('#new-password').fill(newPassword);await page.locator('#confirm-password').fill(newPassword);
