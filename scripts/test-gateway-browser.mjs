@@ -164,7 +164,7 @@ try{
   }
   await addHttp('CloudCLI 测试接入');const agentKey=await addHttp('Agent OS 测试接入');
   const cloudSession=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'}).locator('[data-label="HTTP 会话"]');
-  assert((await cloudSession.innerText()).includes('0 / 256 会话'));
+  assert((await cloudSession.innerText()).includes('0 / 1,024 会话'));
   assert((await cloudSession.innerText()).includes('活跃 0'));assert((await cloudSession.innerText()).includes('过期 0'));assert((await cloudSession.innerText()).includes('拒绝 0'));
   // All dangerous operations use the same custom confirmation component.
   const cloud=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'});
@@ -232,7 +232,7 @@ try{
   await page.waitForFunction(()=>document.querySelector('#gate-state').textContent.includes('/ 48'));await snap('07-resources-desktop');assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
   assert.equal(await page.locator('#panel-resources #session-limit-form').count(),0);
   await tab('sessions');
-  assert.equal(await page.locator('#session-account-limit').inputValue(),'256');assert.equal(await page.locator('#session-global-limit').inputValue(),'2048');
+  assert.equal(await page.locator('#session-account-limit').inputValue(),'1024');assert.equal(await page.locator('#session-global-limit').inputValue(),'2048');
   await page.locator('#session-account-limit').fill('512');await page.locator('#session-global-limit').fill('100');
   await page.locator('#session-limit-form button').click();
   await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('不得小于'));
@@ -240,7 +240,7 @@ try{
   await page.waitForFunction(()=>document.querySelector('#session-total').textContent.includes('4,096'));
   assert.equal(await page.locator('#session-account-limit').inputValue(),'512');
   assert.equal(await page.locator('#resource-limit').textContent(),'48');assert.equal(await page.locator('#resource-http').textContent(),'0 / 64');
-  assert.equal(await page.locator('#session-idle-minutes').inputValue(),'30');assert.equal(await page.locator('#session-init-seconds').inputValue(),'60');
+  assert.equal(await page.locator('#session-idle-minutes').inputValue(),'10');assert.equal(await page.locator('#session-init-seconds').inputValue(),'60');
   await page.locator('#session-auto-enabled').uncheck();assert(await page.locator('#session-sweep-seconds').isDisabled());
   await page.locator('#session-idle-minutes').fill('20');await page.locator('#session-init-seconds').fill('90');
   await page.locator('#session-recovery-form button').click();
@@ -275,9 +275,21 @@ try{
   await page.locator('#session-reclaim-selected').click();await page.locator('#confirm-submit').click();
   await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===0);
   await makeSession();await page.locator('#refresh-sessions').click();await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===1);
+  assert.equal(await page.locator('#session-reclaim-min-idle').inputValue(),'5');
+  await page.locator('#session-reclaim-account').click();
+  await page.waitForFunction(()=>document.querySelector('#session-reclaim-result').textContent.includes('保留未达阈值'));
+  assert(await page.locator('#confirm-dialog').isHidden());
+  assert.equal(await page.locator('#session-rows tr').count(),1);
+  await page.locator('#session-reclaim-min-idle').fill('0');
   await page.locator('#session-reclaim-account').click();await page.locator('#confirm-submit').click();
   await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===0);
   await makeSession();await page.locator('#refresh-sessions').click();await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===1);
+  await page.locator('#session-reclaim-min-idle').fill('5');
+  await page.locator('#session-reclaim-all').click();
+  await page.waitForFunction(()=>document.querySelector('#session-reclaim-result').textContent.includes('空闲至少 5 分钟'));
+  assert(await page.locator('#confirm-dialog').isHidden());
+  assert.equal(await page.locator('#session-rows tr').count(),1);
+  await page.locator('#session-reclaim-min-idle').fill('0');
   await page.locator('#session-reclaim-all').click();await page.locator('#confirm-submit').click();
   await page.waitForFunction(()=>document.querySelectorAll('#session-rows tr').length===0);
   await page.locator('#session-filter-state').selectOption('');
