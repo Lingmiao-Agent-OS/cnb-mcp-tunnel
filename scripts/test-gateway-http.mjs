@@ -86,11 +86,28 @@ try{
   }
   assert.deepEqual(await (await admin(path,'POST',payload)).json(),{id:b.id});
   assert(!(await (await admin('/api/overview')).text()).includes(payload.cnbToken));
+  const removal='/api/connections/'+a.id+'/delete';
+  const preview=async()=> (await admin(removal+'-preview','POST',{})).json();
+  const folder=join(root,'accounts',a.id,'git','00000000-0000-4000-8000-000000000001');
+  await fs.mkdir(folder,{recursive:true});
+  await fs.writeFile(join(folder,'local.txt'),'preserve');
+  const stale=await preview();
+  assert.equal(stale.count,1);
+  await admin('/api/connections/'+a.id,'PATCH',{enabled:true});
+  assert.equal((await admin(removal,'POST',{previewId:stale.previewId,cleanup:false})).status,409);
+  await admin('/api/connections/'+a.id,'PATCH',{enabled:false});
+  assert.equal((await admin(removal,'POST',{previewId:stale.previewId,cleanup:false})).status,409);
+  const plan=await preview();
+  assert.equal((await admin(removal,'POST',{previewId:plan.previewId,cleanup:true})).status,409);
+  assert.equal((await admin(removal,'POST',{previewId:plan.previewId,cleanup:false})).status,200);
+  assert.equal((await admin(removal,'POST',{previewId:plan.previewId,cleanup:false})).status,409);
+  assert.equal(await fs.readFile(join(folder,'local.txt'),'utf8'),'preserve');
   const raw=await fs.readFile(join(root,'connections.enc.json'),'utf8');assert(!raw.includes(a.accessToken)&&!raw.includes('fixture-alpha'));
   assert(!raw.includes(payload.cnbToken));
   await gateway.close();gateway=undefined;
   await start();
   const v=await(await admin('/api/overview')).json();assert.equal(v.concurrency.limit,2);
+  assert.deepEqual(v.connections.map(entry=>entry.id),[b.id]);
   const sb2=await initialize(b.accessToken);assert.equal((await mcp(b.accessToken,sb2,req('tools/list'))).status,200);
   assert.equal(launched.at(-1).token,payload.cnbToken);
   assert.equal(launched.at(-1).root,launched[1].root);

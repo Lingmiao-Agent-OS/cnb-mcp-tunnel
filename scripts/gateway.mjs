@@ -5,6 +5,7 @@ import { createChatGptOAuth } from './chatgpt-oauth.mjs';
 import { publicMcpUrl } from './public-mcp-url.mjs';
 import { readResourceLimits } from './resource-limits.mjs';
 import { createGate } from './request-gate.mjs';
+import { createGitService } from './native-git.mjs';
 import { createHttpMcp } from './http-mcp.mjs';
 import { DEFAULT_SESSION_LIMITS,validateSessionLimits,DEFAULT_SESSION_RECOVERY,validateSessionRecovery,DEFAULT_MANUAL_MIN_IDLE_SECONDS,validateManualMinIdleSeconds,SESSION_STATES,SESSION_SORTS } from './http-session-store.mjs';
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -215,6 +216,21 @@ export async function createGateway({
   function event(id, message) {
     logs.unshift({ time: new Date().toISOString(), id, message });
     if (logs.length > 500) logs.pop();
+  }
+  const deletionPlans=new WeakMap();
+  async function workspaceIds(id){
+    let folder=root;
+    for(const segment of ['accounts',id,'git']){
+      folder=join(folder,segment);
+      const stat=await fs.lstat(folder).catch(error=>{
+        if(error.code!=='ENOENT')throw error;
+      });
+      if(!stat)return [];
+      if(!stat.isDirectory())fail('工作区路径异常');
+    }
+    const files=await fs.readdir(folder);
+    if(files.some(file=>!uuid(file)&&!['home','.workspace-metadata'].includes(file)))fail('存在未识别的工作区，请先检查');
+    return files.filter(uuid).sort();
   }
   async function persist(next) { await atomicWrite(path, seal(key, next)); entries = next; }
   function allocatePort() {
@@ -467,6 +483,52 @@ export async function createGateway({
           gate.setLimit(input.limit);return gate.stats();
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
+      }
+      const deletion=/^\/api\/connections\/([0-9a-f-]{36})\/delete(-preview)?$/.exec(url.pathname);
+      if(deletion&&req.method==='POST'){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        requireRequestAdmin();
+        const entry=entries.find(item=>item.id===deletion[1]);
+        if(!entry||entry.enabled||slots.has(entry.id))return json(res,409,{error:'只能删除已停用的接入'});
+        const ids=await workspaceIds(entry.id);
+        if(deletion[2]){
+          const previewId=randomUUID();
+          deletionPlans.set(entry,{previewId,owner:previewOwner(),ids,expires:Date.now()+120000});
+          return json(res,200,{previewId,count:ids.length,name:entry.name});
+        }
+        const plan=deletionPlans.get(entry);
+        const valid=()=>plan&&plan===deletionPlans.get(entry)&&plan.owner===previewOwner()&&
+          plan.expires>Date.now()&&input?.previewId===plan.previewId&&entries.includes(entry);
+        if(!valid()||typeof input.cleanup!=='boolean'||Object.keys(input).length!==2||plan.ids.join()!==ids.join())
+          return json(res,409,{error:'删除预览已失效，请重新检查'});
+        let cleanup;
+        if(input.cleanup&&ids.length){
+          try{
+            const git=await createGitService({persistentRoot:join(root,'accounts',entry.id,'git'),credential:entry.cnbToken});
+            cleanup=await git.prepareRemoval(ids);
+          }catch{
+            return json(res,409,{error:'工作区有本地改动、未推送内容或无法核验远端。未删除接入，可保留工作区后重试'});
+          }
+        }
+        const task=mutation.then(async()=>{
+          requireRequestAdmin();
+          if(closing||!valid()||(await workspaceIds(entry.id)).join()!==ids.join())fail('接入或工作区状态已变更，请重新检查');
+          deletionPlans.delete(entry);
+          if(entry.type==='http'){
+            oauth.revokeAccount(entry.id);
+            await http.invalidate(entry.id);
+          }
+          await persist(entries.filter(item=>item!==entry));
+          event(entry.id,'Disabled connection removed');
+          if(cleanup){
+            try{await cleanup();}
+            catch{event(entry.id,'Workspace cleanup incomplete');return {incomplete:true};}
+          }
+          return {removed:true};
+        });
+        mutation=task.catch(()=>{});
+        return json(res,200,await task);
       }
       const credentialId=req.method==='POST'&&/^\/api\/connections\/([0-9a-f-]{36})\/rotate-cnb-token$/.exec(url.pathname)?.[1];
       if(credentialId){

@@ -47,11 +47,14 @@ for(const form of document.querySelectorAll('form')){
 
 // Single application-owned confirmation dialog, with safe cancel as the
 // default focus. No implicit retries of potentially completed mutations.
-function confirmOperation({title,description,target,label,execute}){
+function confirmOperation({title,description,target,label,allowCleanup=false,execute}){
   if(!token||confirmation)return Promise.resolve(null);
   return new Promise(resolve=>{
     const state={epoch,execute,resolve,busy:false,failed:false,label};
     confirmation=state;
+    $('cleanup-option').hidden=!allowCleanup;
+    $('cleanup-workspaces').checked=false;
+    $('cleanup-workspaces').disabled=!allowCleanup;
     write('confirm-title',title);write('confirm-description',description);write('confirm-target',target);
     write('confirm-submit',label);write('confirm-cancel','取消');notice('confirm-message');
     $('confirm-submit').disabled=false;$('confirm-cancel').disabled=false;
@@ -77,6 +80,7 @@ $('confirm-dialog').addEventListener('close',()=>{
 $('confirm-submit').addEventListener('click',async()=>{
   const state=confirmation;
   if(!state||state.busy||state.failed||state.epoch!==epoch)return;
+  $('cleanup-workspaces').disabled=true;
   state.busy=true;$('confirm-submit').disabled=true;$('confirm-cancel').disabled=true;
   write('confirm-submit','处理中…');notice('confirm-message');
   try{
@@ -214,6 +218,22 @@ function renderConnections(){
       const accepted=await confirmOperation({title:'重签访问令牌',description:'旧访问令牌及其会话将立即失效。新令牌仅展示一次，需要更新使用此接入的客户端配置。',target:c.name,label:'确认重签',execute:()=>api('/api/connections/'+c.id+'/rotate-access','POST')});
       if(!accepted||current!==epoch)return;showIssued(accepted.result.accessToken);await refresh();
     }));
+    if(c.status==='disabled')actions.append(button('删除',async()=>{
+      const current=epoch;
+      const path='/api/connections/'+c.id+'/delete';
+      const preview=await api(path+'-preview','POST',{});
+      if(current!==epoch)return;
+      const accepted=await confirmOperation({
+        title:'删除已停用接入',target:preview.name+' · '+c.id,
+        description:'将永久删除此接入及网关保存的凭据，原授权无法恢复。关联 Git 工作区 '+preview.count+' 个，默认保留。重新添加接入不会自动关联旧工作区。',
+        label:'确认删除',allowCleanup:preview.count>0,
+        execute:()=>api(path,'POST',{previewId:preview.previewId,cleanup:$('cleanup-workspaces').checked})
+      });
+      if(!accepted||current!==epoch)return;
+      const incomplete=accepted.result.incomplete;
+      notice('message',incomplete?'接入已删除，部分工作区清理失败，请联系运维检查':'接入已删除',!incomplete);
+      await refresh();
+    },{danger:true}));
     cell(row,'操作',actions);fragment.append(row);
   }
   $('connections').replaceChildren(fragment);
