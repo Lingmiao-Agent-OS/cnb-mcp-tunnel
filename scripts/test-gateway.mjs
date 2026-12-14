@@ -51,14 +51,22 @@ try {
   const overview = await (await call('/api/overview')).text();
   assert(!overview.includes('fixture-cnb') && !overview.includes('fixture-runtime'));
   assert.equal((await call('/api/connections/' + alpha, 'PATCH', { cnbToken: 'new-token' })).status, 400);
+  const path='/api/connections/'+alpha+'/rotate-cnb-token';
+  const payload={cnbToken:'fixture-cnb-next',confirmSameAccount:true};
+  assert.equal((await call(path,'POST',payload,false)).status,401);
+  assert.equal((await call(path,'POST',payload)).status,200);
+  await waitFor(rows=>rows.every(row=>row.status==='ready'));
+  assert.equal(children.length,3);
+  assert.equal(children[2].root,children[0].root);
+  assert.equal(children[2].token,payload.cnbToken);
   assert.equal((await call('/api/connections/' + alpha, 'PATCH', { enabled: false })).status, 200);
   await waitFor(cs => cs[0].status === 'disabled' && cs[1].status === 'ready');
   await gateway.close(); gateway = undefined;
   await assert.rejects(createGateway({ root, keyHex: '34'.repeat(32), adminToken, launch }));
   await start();
   await waitFor(cs => cs[0].status === 'disabled' && cs[1].status === 'ready');
-  assert.equal(children.length, 3);
-  assert.equal(children[2].root, children[1].root);
+  assert.equal(children.length, 4);
+  assert.equal(children[3].root, children[1].root);
   console.log('PASS: two concurrent Tunnel processes, isolated credentials/ports/roots, duplicate rejection, admin auth, encrypted store, independent disable and restart');
 } finally {
   await gateway?.close();
