@@ -520,8 +520,8 @@ function edit(c){
   write('form-title',c?'编辑接入':'新增接入');
   $('type').value=c?.type||'http';$('type').disabled=!!c;
   $('name').value=c?.name||'';$('tunnel-id').value=c?.tunnelId||'';
-  $('tunnel-id').disabled=!!c;$('cnb').disabled=!!c;$('cnb').required=!c;
-  $('cnb').placeholder=c?'已配置（不可在此更换）':'请输入 CNB Token';
+  $('tunnel-id').disabled=!!c;$('cnb').required=!c;
+  $('cnb').placeholder=c?'已配置，输入新 Token 可更换':'请输入 CNB Token';
   $('entry-enabled').checked=c?.enabled??true;$('proxy-change').checked=!c;$('proxy-change').disabled=!c;
   updateType();$('editor').showModal();$('name').focus();
 }
@@ -554,6 +554,24 @@ $('entry-form').addEventListener('submit',async event=>{
     if(!editing||$('proxy-change').checked)data.proxy=$('proxy').value;
   }
   try{
+    if(wasEditing&&$('cnb').value){
+      if(data.name!==wasEditing.name||data.enabled!==wasEditing.enabled||'runtimeKey' in data||'proxy' in data){
+        notice('editor-message','请将更换 CNB Token 与其他修改分开保存。');return;
+      }
+      const cnbToken=$('cnb').value;
+      if(/\s/.test(cnbToken)){notice('editor-message','CNB Token 不能包含空白字符。');return;}
+      const impact=wasEditing.type==='http'?'保留 MCP 访问令牌、OAuth 授权和会话。下次调用将使用新 Token。':'已启用的 Tunnel 将重启，可能中断正在执行的任务。';
+      const accepted=await confirmOperation({
+        title:'更换 CNB Token',target:wasEditing.name+' · '+wasEditing.id.slice(0,8),
+        description:'请确认新 Token 属于原 CNB 账号。网关不会验证归属或有效性。原 Git 工作区将保留。'+impact,
+        label:'确认同一账号并更换',
+        execute:()=>api('/api/connections/'+wasEditing.id+'/rotate-cnb-token','POST',{cnbToken,confirmSameAccount:true})
+      });
+      if(current!==epoch)return;
+      $('cnb').value='';
+      if(!accepted)return;
+      $('editor').close();clearEditor();notice('message','CNB Token 已保存',true);await refresh();return;
+    }
     const result=await api(wasEditing?'/api/connections/'+wasEditing.id:'/api/connections',wasEditing?'PATCH':'POST',data);
     if(current!==epoch)return;
     $('editor').close();clearEditor();

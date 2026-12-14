@@ -63,6 +63,9 @@ try{
   let observed=false;
   for(let i=0;i<20;i++){const v=await(await admin('/api/overview')).json();if(v.concurrency.active===1&&v.concurrency.queued===1){observed=true;break;}await new Promise(r=>setTimeout(r,20));}
   assert(observed,'global admission limit must queue second account');
+  const path='/api/connections/'+b.id+'/rotate-cnb-token';
+  const payload={cnbToken:'fixture-next',confirmSameAccount:true};
+  assert.equal((await admin(path,'POST',payload)).status,409);
   const replies=await Promise.all([p1,p2]);const [ra,rb]=await Promise.all(replies.map(r=>r.json()));
   assert.equal(ra.id,10);assert.equal(ra.result.content[0].text,'fixture-alpha');assert.equal(rb.result.content[0].text,'fixture-beta');
   assert.equal((await admin('/api/settings','PATCH',{limit:2})).status,200);
@@ -78,10 +81,18 @@ try{
   assert.equal((await mcp(b.accessToken,sb,req('tools/list'))).status,200);
   assert.equal((await mcp(b.accessToken,sb,null,{},'DELETE')).status,204);
   assert.equal((await mcp(b.accessToken,sb,req('tools/list'))).status,404);
+  for(const invalid of [{cnbToken:'test'},{...payload,cnbToken:' '},{...payload,enabled:false}]){
+    assert.equal((await admin(path,'POST',invalid)).status,400);
+  }
+  assert.deepEqual(await (await admin(path,'POST',payload)).json(),{id:b.id});
+  assert(!(await (await admin('/api/overview')).text()).includes(payload.cnbToken));
   const raw=await fs.readFile(join(root,'connections.enc.json'),'utf8');assert(!raw.includes(a.accessToken)&&!raw.includes('fixture-alpha'));
+  assert(!raw.includes(payload.cnbToken));
   await gateway.close();gateway=undefined;
   await start();
   const v=await(await admin('/api/overview')).json();assert.equal(v.concurrency.limit,2);
   const sb2=await initialize(b.accessToken);assert.equal((await mcp(b.accessToken,sb2,req('tools/list'))).status,200);
+  assert.equal(launched.at(-1).token,payload.cnbToken);
+  assert.equal(launched.at(-1).root,launched[1].root);
   console.log('PASS: HTTP account isolation, lazy shared worker, initialized handshake, protocol/session validation, gate queue, token rotation/revocation, restart and settings persistence');
 }finally{await gateway?.close();await fs.rm(root,{recursive:true,force:true});}

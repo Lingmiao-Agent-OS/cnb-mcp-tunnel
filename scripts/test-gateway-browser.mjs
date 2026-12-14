@@ -168,6 +168,48 @@ try{
   assert((await cloudSession.innerText()).includes('活跃 0'));assert((await cloudSession.innerText()).includes('过期 0'));assert((await cloudSession.innerText()).includes('拒绝 0'));
   // All dangerous operations use the same custom confirmation component.
   const cloud=page.getByRole('row').filter({hasText:'CloudCLI 测试接入'});
+  async function changeCredential(mobile){
+    const routePattern='**/api/connections/*/rotate-cnb-token';
+    const field=page.locator('#cnb');
+    await cloud.getByRole('button',{name:'编辑',exact:true}).click();
+    assert.equal(await field.inputValue(),'');
+    const replacement=mobile?'synthetic-mobile':'synthetic-desktop';
+    let calls=0;
+    await page.route(routePattern,async route=>{
+      calls++;
+      assert.deepEqual(route.request().postDataJSON(),{cnbToken:replacement,confirmSameAccount:true});
+      if(!mobile)return route.fulfill({status:409,json:{error:'接入忙'}});
+      await new Promise(resolve=>setTimeout(resolve,400));
+      await route.continue();
+    });
+    async function openConfirmation(){
+      await field.fill(replacement);
+      await page.locator('#save-entry').click();
+      await page.locator('#confirm-dialog').waitFor();
+      assert.equal(await page.locator('#confirm-title').innerText(),'更换 CNB Token');
+      assert(await page.locator('#confirm-cancel').evaluate(element=>element===document.activeElement));
+      await noOverflow();
+    }
+    await openConfirmation();
+    await page.locator('#confirm-cancel').click();
+    assert.equal(calls,0);
+    assert.equal(await field.inputValue(),'');
+    await openConfirmation();
+    await page.locator('#confirm-submit').click();
+    assert(await page.locator('#confirm-submit').isDisabled());
+    if(mobile){
+      await page.keyboard.press('Escape');
+      await page.locator('#editor').waitFor({state:'hidden'});
+      assert(await page.locator('#issued').isHidden());
+    }else{
+      await page.getByText(/接入忙/).waitFor();
+      await page.locator('#confirm-cancel').click();
+      await page.locator('#cancel').click();
+    }
+    assert.equal(calls,1);
+    await page.unroute(routePattern);
+  }
+  await changeCredential(false);
   const rotate=cloud.getByRole('button',{name:'重签访问令牌',exact:true});
   let count=writes.length;
   await rotate.click();await page.locator('#confirm-dialog').waitFor({state:'visible'});
@@ -306,6 +348,7 @@ try{
   await tab('overview');await snap('10-overview-mobile');
   await page.locator('#edit-endpoint').click();await noOverflow();await snap('15-endpoint-editor-mobile');await page.locator('#cancel-endpoint').click();
   await tab('connections');await snap('11-connections-mobile');
+  await changeCredential(true);
   await page.locator('#new').click();await noOverflow();await snap('12-new-http-mobile');await page.locator('#cancel').click();
   await page.setViewportSize({width:320,height:640});await noOverflow();
   await page.setViewportSize({width:390,height:844});

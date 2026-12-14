@@ -194,6 +194,17 @@ export function createHttpMcp({
     previewReclaim:query=>sessions.preview(query),
     reclaimSessions:plan=>sessions.reclaim(plan),
     invalidate,
+    async rotateCredential(entry,persist) {
+      if(accounts.get(entry.id)?.pending) return false;
+      await enqueue(entry,async account=>{
+        if(account.worker){
+          await account.worker.stop();
+          account.worker=null;
+        }
+        await persist();
+      });
+      return true;
+    },
     async handle(req,res,path='/mcp') {
       let releaseSession;
       try {
@@ -249,8 +260,10 @@ export function createHttpMcp({
         releaseSession.setPhase('queued');
         const result=await enqueue(entry,async s=>{
           releaseSession.setPhase('running');
-          if(!sessions.isCurrent(session) || authorize(req.headers.authorization,path)?.id!==entry.id)throw problem(401,'Session revoked');
-          const w=await worker(entry,s);
+          if(!sessions.isCurrent(session))throw problem(401,'Session revoked');
+          const current=authorize(req.headers.authorization,path);
+          if(!current||current.id!==entry.id)throw problem(401,'Session revoked');
+          const w=await worker(current,s);
           // A deleted session may be revoked while a worker is initializing.
           if(s.revoked||!sessions.isCurrent(session)||authorize(req.headers.authorization,path)?.id!==entry.id)throw problem(401,'Session revoked');
           return w.request(msg.method,msg.params);

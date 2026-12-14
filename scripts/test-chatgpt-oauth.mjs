@@ -204,6 +204,11 @@ try{
   assert.equal((await mcp(newA.access_token,null,init)).status,401);
   assert(await initialize(a.accessToken),'legacy static key still works when re-enabled');
   const newA2=await tokens(await exchange(await codeFor(c,a.accessToken)));
+  const existing=await initialize(newA2.access_token);
+  const rotation=await admin('/api/connections/'+a.id+'/rotate-cnb-token','POST',{cnbToken:'fixture-replacement',confirmSameAccount:true});
+  assert.equal(rotation.status,200);
+  const response=await mcp(newA2.access_token,existing,rpc('tools/call',{name:'who'}));
+  assert.equal((await response.json()).result.content[0].text,'fixture-replacement');
   const rotated=await(await admin('/api/connections/'+a.id+'/rotate-access','POST')).json();
   assert(rotated.accessToken!==a.accessToken);
   assert.equal((await mcp(newA2.access_token,null,init)).status,401);

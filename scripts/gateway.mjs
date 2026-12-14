@@ -468,6 +468,38 @@ export async function createGateway({
         });
         mutation=task.catch(()=>{});return json(res,200,await task);
       }
+      const credentialId=req.method==='POST'&&/^\/api\/connections\/([0-9a-f-]{36})\/rotate-cnb-token$/.exec(url.pathname)?.[1];
+      if(credentialId){
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
+        const input=await readBody(req);
+        if(input?.confirmSameAccount!==true||Object.keys(input).length!==2)fail('Confirm the same CNB account');
+        const cnbToken=secret(input.cnbToken,'CNB Token');
+        if(/\s/.test(cnbToken))fail('Invalid CNB Token');
+        const task=mutation.then(async()=>{
+          if(closing)fail('Gateway shutting down');
+          requireRequestAdmin();
+          const old=entries.find(entry=>entry.id===credentialId);
+          if(!old)fail('Unknown connection');
+          if(old.cnbToken===cnbToken)return {id:old.id};
+          const next={...old,cnbToken};
+          const save=()=>{
+            requireRequestAdmin();
+            return persist(entries.map(entry=>entry===old?next:entry));
+          };
+          if(old.type==='http'){
+            if(!await http.rotateCredential(old,save))return null;
+          }else{
+            await save();
+            await stop(old.id);
+            await start(next);
+          }
+          event(old.id,'CNB Token rotated');
+          return {id:old.id};
+        });
+        mutation=task.catch(()=>{});
+        const result=await task;
+        return result?json(res,200,result):json(res,409,{error:'该接入正在处理请求，请稍后再试'});
+      }
       const rotateId=req.method==='POST'&&/^\/api\/connections\/([0-9a-f-]{36})\/rotate-access$/.exec(url.pathname)?.[1];
       if(rotateId){
         const task=mutation.then(async()=>{
