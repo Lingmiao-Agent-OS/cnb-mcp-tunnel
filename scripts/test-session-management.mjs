@@ -18,13 +18,27 @@ assert.deepEqual(validateSessionRecovery(policy),policy);
 const store=createSessionStore({recovery:policy,now:()=>clock});
 const u=store.create({account:'unit',authIdentity:'private-fixture',path:'/',version:'2025-03-26'});
 u.initialized=true;
-const plan=store.preview({scope:'all'}).plan;
+const plan=store.preview({scope:'all',minIdleSeconds:0}).plan;
 const pin=store.pin(u);assert.equal(store.list().rows[0].status,'processing');tick(61000);
 assert.equal(store.sweep(),0);assert.equal(store.reclaim(plan).skippedBusy,1);
 pin();assert.equal(store.reclaim(plan).skippedChanged,1);tick(61000);
 assert.equal(store.snapshot().total,1);assert.equal(store.list().rows[0].expired,true);
 assert.equal(store.lookup(u.id),null);assert.equal(store.snapshot().expired,1);
 store.clear();
+
+// Default bulk minimum is five minutes; selected reclaim remains explicit.
+const bulk=createSessionStore({now:()=>clock});
+const make=(account)=>{const s=bulk.create({account,authIdentity:'direct',path:'/',version:'2025-03-26'});s.initialized=true;return s;};
+const older=make('older');tick(299999);const recent=make('recent');
+assert.equal(bulk.preview({scope:'all'}).eligible,0);
+tick(1);
+const bulkPlan=bulk.preview({scope:'all'});assert.equal(bulkPlan.eligible,1);assert.equal(bulkPlan.recentCount,1);assert.equal(bulkPlan.minIdleSeconds,300);
+assert.equal(bulk.preview({scope:'account',accountId:'recent'}).eligible,0);
+assert.equal(bulk.preview({scope:'account',accountId:'recent',minIdleSeconds:0}).eligible,1);
+assert.equal(bulk.preview({scope:'selected',ids:[bulk.list({accountId:'recent'}).rows[0].id]}).eligible,1);
+assert.equal(bulk.reclaim(bulkPlan.plan).reclaimed,1);assert.equal(bulk.lookup(older.id),null);assert(bulk.lookup(recent.id));
+tick(599998);assert.equal(bulk.sweep(),0);tick(1);assert.equal(bulk.sweep(),1,'default auto expiry at 600 seconds');
+bulk.clear();
 
 const root=await fs.mkdtemp(join(tmpdir(),'session-management-')),releaseFile=join(root,'release-worker');
 const adminPassword='session-management-fixture-not-a-real-password';
@@ -90,7 +104,10 @@ try{
   assert.equal((await admin('/api/sessions?limit=101')).status,400);
   assert.equal((await admin('/api/sessions?accountId='+randomUUID())).status,400);
   assert.equal((await admin('/api/sessions?status=idle&status=running')).status,400);
-  const p=await preview({scope:'all'});assert.equal(p.eligible,4);assert.equal(p.protectedCount,1);
+  for(const minIdleSeconds of [-1,86401,1.5,'300',null])assert.equal((await admin('/api/sessions/reclaim/preview','POST',{scope:'all',minIdleSeconds})).status,400);
+  const guarded=await preview({scope:'all'});assert.equal(guarded.eligible,0);assert.equal(guarded.recentCount,4);assert.equal(guarded.protectedCount,1);assert.equal(guarded.previewId,null);assert.equal(guarded.minIdleSeconds,300);
+  const guardedAccount=await preview({scope:'account',accountId:a.id,minIdleSeconds:300});assert.equal(guardedAccount.eligible,0);assert.equal(guardedAccount.recentCount,3);
+  const p=await preview({scope:'all',minIdleSeconds:0});assert.equal(p.eligible,4);assert.equal(p.protectedCount,1);
   const other=await loginAdmin(origin,adminPassword);
   assert.equal((await admin('/api/sessions/reclaim','POST',{previewId:p.previewId},other)).status,409);
   pending=[mcp(a.accessToken,a1,rpc('tools/call',{name:'who'},21)),mcp(a.accessToken,a2,rpc('tools/call',{name:'who'},22))];
@@ -118,7 +135,7 @@ try{
   const batch=await preview({scope:'selected',ids:selected});
   assert.equal((await admin('/api/sessions/reclaim','POST',{previewId:single.previewId})).status,409,'new preview supersedes old preview');
   assert.equal((await reclaim(batch)).reclaimed,2);
-  const pa=await preview({scope:'account',accountId:a.id});assert.equal(pa.eligible,1);assert.equal((await reclaim(pa)).reclaimed,1);
+  const pa=await preview({scope:'account',accountId:a.id,minIdleSeconds:0});assert.equal(pa.eligible,1);assert.equal((await reclaim(pa)).reclaimed,1);
   assert.equal((await list({accountId:a.id})).total,0);
   assert.equal((await list({accountId:b.id})).total,2);
   const again=await handshake(a.accessToken);
@@ -129,7 +146,7 @@ try{
   const before=await overview();assert(before.http.sessions>=3);
   assert((await list()).rows.every(s=>s.expired));
   await delay(5300);assert.equal((await overview()).http.sessions,before.http.sessions,'disabled timer and read-only monitoring must not delete records');
-  const expiring=await preview({scope:'all'});assert(expiring.eligible>0);
+  const expiring=await preview({scope:'all',minIdleSeconds:0});assert(expiring.eligible>0);
   tick(120001);
   assert.equal((await admin('/api/sessions/reclaim','POST',{previewId:expiring.previewId})).status,409);
   assert.equal((await overview()).http.sessions,before.http.sessions);
