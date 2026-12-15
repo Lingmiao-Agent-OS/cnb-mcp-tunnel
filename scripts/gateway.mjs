@@ -211,7 +211,7 @@ export async function createGateway({
     const value=header.slice(7);
     return authenticateKey(value)||oauth.verify(value,path);
   }
-  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,sessionRecovery,onSessionReclaim:(kind,n)=>event('admin',(kind==='expired'?'过期回收':'容量回收')+' '+n+' 条会话','会话回收'),...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
+  const http=createHttpMcp({envFor:entry=>makeEnv(entry),authorize,authChallenge:(path,invalid)=>oauth.challenge(path,invalid),oauthEnabled:()=>!!endpoint,allowedOrigin:origin=>origin==='https://chatgpt.com'||origin==='https://gemini.google.com'||origin===endpoint,maxWorkers:maxHttpWorkers,sessionLimits,sessionRecovery,onSessionReclaim:(kind,n)=>event('admin',(kind==='expired'?'过期回收':'容量回收')+' '+n+' 条会话','会话回收'),...(httpSessionNow?{sessionNow:httpSessionNow}:{}), ...(launchHttp?{launch:launchHttp}:{}),...(httpIdleMs?{idleMs:httpIdleMs}:{})});
   let closing = false, mutation = Promise.resolve();
   function event(id,message,category='接入管理',name=entries.find(entry=>entry.id===id)?.name) {
     logs.unshift({time:new Date().toISOString(),id,name,category,message});
