@@ -251,7 +251,7 @@ export function createChatGptOAuth({root,getIssuer,getAccount,authenticateKey,fe
     // exposing authorization query parameters in Referer. OAuth callbacks
     // still use no-referrer. Never weaken the Origin or flow-cookie checks.
     const clientLabel=isGeminiRedirect(flow.redirect)?'Gemini':'ChatGPT';
-    const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://oauth-redirect.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com https://oauth-redirect-test.googleusercontent.com https://vertexaisearch.cloud.google.com; frame-ancestors 'none'; base-uri 'none'"};
+    const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Pragma':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://gemini.google.com https://*.google.com https://oauth-redirect.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com https://oauth-redirect-test.googleusercontent.com https://vertexaisearch.cloud.google.com; frame-ancestors 'none'; base-uri 'none'"};
     if(initialCookie)headers['Set-Cookie']=initialCookie;
     res.writeHead(status,headers);
     res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CNB MCP 授权</title><style>'+
